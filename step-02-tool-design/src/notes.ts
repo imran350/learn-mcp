@@ -37,6 +37,14 @@ export type Note = z.infer<typeof noteSchema>;
 export const noteSummarySchema = noteSchema.omit({ body: true });
 export type NoteSummary = z.infer<typeof noteSummarySchema>;
 
+/** A note exists in KV but its value can't be read as a note. */
+export class DamagedNoteError extends Error {
+	constructor(id: string) {
+		super(`Note ${id} is stored in a shape that can't be read.`);
+		this.name = "DamagedNoteError";
+	}
+}
+
 const KEY_PREFIX = "note:";
 const keyFor = (id: string): string => `${KEY_PREFIX}${id}`;
 
@@ -63,10 +71,16 @@ export class NotesStore {
 	}
 
 	async get(id: string): Promise<Note | null> {
-		const stored = await this.kv.get(keyFor(id), "json");
-		// Parse rather than cast, so a damaged value fails loudly here instead of
+		const stored = await this.kv.get(keyFor(id), "text");
+		if (stored === null) return null;
+
+		// Parse rather than cast, so a damaged value is caught here instead of
 		// reaching the model in the wrong shape.
-		return stored === null ? null : noteSchema.parse(stored);
+		try {
+			return noteSchema.parse(JSON.parse(stored));
+		} catch {
+			throw new DamagedNoteError(id);
+		}
 	}
 
 	async delete(id: string): Promise<void> {
@@ -76,6 +90,8 @@ export class NotesStore {
 	/** One page of note summaries, in KV key order, with a cursor for the next page. */
 	async list(limit: number, cursor?: string): Promise<{ notes: NoteSummary[]; nextCursor?: string }> {
 		const page = await this.kv.list<NoteSummary>({ prefix: KEY_PREFIX, limit, cursor });
+		// A key whose metadata is missing or damaged is left out of the list, so
+		// one bad entry can't break the whole page. get_note reports it instead.
 		const notes = page.keys.flatMap((key) => {
 			const parsed = noteSummarySchema.safeParse(key.metadata);
 			return parsed.success ? [parsed.data] : [];

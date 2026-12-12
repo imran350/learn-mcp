@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { BODY_MAX, categorySchema, newNoteId, type Note, type NotesStore, noteSchema, TITLE_MAX } from "../notes.ts";
+import { withStoreErrors } from "./errors.ts";
 
 const inputSchema = z.object({
 	title: z
@@ -30,14 +31,19 @@ export function registerCreateNote(server: McpServer, store: NotesStore): void {
 			// Not idempotent: calling it twice saves two notes.
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		},
-		async ({ title, body, category }) => {
-			const note: Note = { id: newNoteId(), title, body, category, createdAt: new Date().toISOString() };
-			await store.create(note);
+		async ({ title, body, category }) =>
+			withStoreErrors(
+				"create_note",
+				"The note was probably not saved. Call list_notes to check before trying again, so it isn't saved twice.",
+				async () => {
+					const note: Note = { id: newNoteId(), title, body, category, createdAt: new Date().toISOString() };
+					await store.create(note);
 
-			return {
-				content: [{ type: "text", text: `Saved note "${note.title}" with ID ${note.id}.` }],
-				structuredContent: note,
-			};
-		},
+					return {
+						content: [{ type: "text", text: `Saved note "${note.title}" with ID ${note.id}.` }],
+						structuredContent: note,
+					};
+				},
+			),
 	);
 }

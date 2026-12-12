@@ -1,4 +1,4 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 // These tests run inside the Workers runtime (workerd) through
@@ -66,13 +66,14 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
 
 type Note = { id: string; title: string; body: string; category: string; createdAt: string };
 
-// The first requests in a fresh test runtime load the whole MCP bundle, and
-// here 20 do it at once, which can pass Vitest's 5-second default on a busy
-// machine. A real failure shows up as wrong titles or 500s, not slowness.
-const CONCURRENT_TEST_TIMEOUT_MS = 20_000;
+// The first request in a fresh test runtime loads the whole MCP bundle, which
+// can pass Vitest's 5-second default on a cold or busy machine, and the
+// concurrent test sends 20 at once. A real failure shows up as wrong titles or
+// 500s, not slowness.
+const SLOW_TEST_TIMEOUT_MS = 20_000;
 
 describe("notes tools", () => {
-	it("lists exactly the four notes tools", async () => {
+	it("lists exactly the four notes tools", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
 		const response = await callMcp(1, "tools/list", {});
 		const body = (await response.json()) as { result: { tools: { name: string }[] } };
 		expect(body.result.tools.map((t) => t.name).sort()).toEqual([
@@ -126,6 +127,35 @@ describe("notes tools", () => {
 		expect(emptyTitle.isError).toBe(true);
 	});
 
+	it("explains invalid input so the model can fix the call", async () => {
+		const result = await callTool("create_note", { title: "x", body: "y", category: "random" });
+		expect(result.isError).toBe(true);
+		// The field and the allowed values, not a stack trace.
+		expect(result.content[0]?.text).toContain("category");
+		expect(result.content[0]?.text).toContain("general");
+	});
+
+	it("reports a damaged note clearly and still lets it be deleted", async () => {
+		const id = `note_${"a".repeat(32)}`;
+		await env.NOTES.put(`note:${id}`, "{not json");
+
+		const read = await callTool("get_note", { id });
+		expect(read.isError).toBe(true);
+		expect(read.content[0]?.text).toContain("damaged");
+		expect(read.content[0]?.text).not.toContain("JSON");
+
+		const deleted = await callTool("delete_note", { id });
+		expect(deleted.isError).toBeUndefined();
+		expect(await env.NOTES.get(`note:${id}`)).toBeNull();
+	});
+
+	it("says when a cursor page is empty instead of 'No notes found'", async () => {
+		const result = await callTool("list_notes", { cursor: "not-a-real-cursor" });
+		// Local KV returns an empty page; production KV rejects the cursor. Both
+		// must tell the model what to do next.
+		expect(result.content[0]?.text).toMatch(/No more notes|cursor is not valid/);
+	});
+
 	it("pages through notes with a cursor", async () => {
 		for (const n of [1, 2, 3]) {
 			await callTool("create_note", { title: `Paging ${n}`, body: "x" });
@@ -144,7 +174,7 @@ describe("notes tools", () => {
 		expect(second.notes.every((n) => !firstIds.includes(n.id))).toBe(true);
 	});
 
-	it("keeps 20 concurrent create_note calls apart", { timeout: CONCURRENT_TEST_TIMEOUT_MS }, async () => {
+	it("keeps 20 concurrent create_note calls apart", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
 		const titles = Array.from({ length: 20 }, (_, i) => `Concurrent ${i + 1}`);
 
 		// Start all 20 requests before awaiting any, so they overlap in one isolate.

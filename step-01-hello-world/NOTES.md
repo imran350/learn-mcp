@@ -58,6 +58,6 @@ Sign in once, approving in the browser. Your account needs a workers.dev subdoma
 
 ## Reflection
 
-- What I learned: I learned how a stateless remote MCP server works on Cloudflare Workers. My server has two read-only tools: greet, which takes a required name, and get_time, which takes an optional timezone. A new McpServer is built for every request, so no information is shared between requests. I also learned how to run the server locally, inspect it with the MCP Inspector, test it, and deploy it to a public workers.dev URL.
-- What was hard: Understanding stateless behaviour was the hardest part for me, especially why a new server is created for every request. The test with 20 concurrent greet calls helped me understand it, because each reply came back with its own name. Checking that other paths return 404 also made the /mcp endpoint clearer for me.
-- What I will learn next on my own: I will learn MCP in more detail, especially tools, resources, prompts and the client-server relationship. I also want to understand TypeScript types with zod, and Cloudflare Workers deployment and secrets, before moving to the next step.
+- What I learned: A stateless MCP server on Cloudflare Workers, with greet and get_time tools, deployed to a public URL.
+- What was hard: Why a new McpServer is built for every request. The 20 concurrent greet calls made it clear.
+- What I will learn next: MCP tools, resources and prompts, and TypeScript types with zod.

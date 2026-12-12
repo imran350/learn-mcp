@@ -50,8 +50,13 @@ type GreetResponse = {
 	result: { structuredContent: { greeting: string }; isError?: boolean };
 };
 
+// The first requests in a fresh test runtime load the whole MCP bundle, and
+// here 20 do it at once, which can pass Vitest's 5-second default on a busy
+// machine. A real failure shows up as wrong names or 500s, not slowness.
+const CONCURRENT_TEST_TIMEOUT_MS = 20_000;
+
 describe("stateless /mcp server", () => {
-	it("keeps 20 concurrent greet calls apart", async () => {
+	it("keeps 20 concurrent greet calls apart", { timeout: CONCURRENT_TEST_TIMEOUT_MS }, async () => {
 		const names = Array.from({ length: 20 }, (_, i) => `Person ${i + 1}`);
 
 		// Start all 20 requests before awaiting any, so they overlap in one isolate.

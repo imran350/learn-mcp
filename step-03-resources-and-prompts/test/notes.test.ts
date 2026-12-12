@@ -24,7 +24,10 @@ async function callMcp(
 		// route without reading the body; the server checks they match the body.
 		"Mcp-Method": method,
 	};
+	// Mcp-Name mirrors params.name (tools/call, prompts/get) or params.uri
+	// (resources/read); the server rejects the request with 400 if it's missing.
 	if (typeof params.name === "string") headers["Mcp-Name"] = params.name;
+	else if (typeof params.uri === "string") headers["Mcp-Name"] = params.uri;
 
 	return exports.default.fetch("http://localhost/mcp", {
 		method: "POST",
@@ -197,5 +200,170 @@ describe("notes tools", () => {
 	it("returns 404 outside /mcp", async () => {
 		const response = await exports.default.fetch("http://localhost/");
 		expect(response.status).toBe(404);
+	});
+});
+
+type RpcReply<T> = { result?: T; error?: { code: number; message: string } };
+
+/** Sends any MCP request and returns the JSON-RPC reply, result or error. */
+async function rpc<T>(method: string, params: Record<string, unknown>): Promise<RpcReply<T>> {
+	const response = await callMcp(nextId++, method, params);
+	expect(response.status).toBe(200);
+	return (await response.json()) as RpcReply<T>;
+}
+
+async function createNote(title: string, body: string, category?: string): Promise<Note> {
+	const result = await callTool("create_note", category ? { title, body, category } : { title, body });
+	expect(result.isError).toBeUndefined();
+	return result.structuredContent as Note;
+}
+
+type ResourceList = { resources: { uri: string; name: string; title?: string; mimeType?: string }[] };
+type ReadResult = { contents: { uri: string; mimeType?: string; text: string }[] };
+
+describe("notes as resources", () => {
+	it("publishes the note://{id} template", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
+		const reply = await rpc<{ resourceTemplates: { uriTemplate: string; name: string }[] }>(
+			"resources/templates/list",
+			{},
+		);
+		expect(reply.result?.resourceTemplates).toContainEqual(
+			expect.objectContaining({ uriTemplate: "note://{id}", name: "note" }),
+		);
+	});
+
+	it("lists a new note and reads its text back over MCP", async () => {
+		const note = await createNote("Al-Noor price list", "Cartons at 450 rupees each until March.", "customer");
+
+		const listed = await rpc<ResourceList>("resources/list", {});
+		const entry = listed.result?.resources.find((r) => r.uri === `note://${note.id}`);
+		expect(entry).toMatchObject({ name: note.id, title: note.title, mimeType: "text/markdown" });
+
+		const read = await rpc<ReadResult>("resources/read", { uri: `note://${note.id}` });
+		expect(read.error).toBeUndefined();
+		const text = read.result?.contents[0]?.text ?? "";
+		expect(text).toContain(note.title);
+		expect(text).toContain("Category: customer");
+		expect(text).toContain(note.body);
+	});
+
+	it("drops a deleted note from the list", async () => {
+		const note = await createNote("Short-lived", "Delete me.");
+		await callTool("delete_note", { id: note.id });
+
+		const listed = await rpc<ResourceList>("resources/list", {});
+		expect(listed.result?.resources.map((r) => r.uri)).not.toContain(`note://${note.id}`);
+	});
+
+	it("answers -32602 for a missing note, never empty contents", async () => {
+		const read = await rpc<ReadResult>("resources/read", { uri: `note://note_${"0".repeat(32)}` });
+		expect(read.result).toBeUndefined();
+		expect(read.error?.code).toBe(-32602);
+	});
+
+	it("refuses a note:// address that isn't a note ID", async () => {
+		const read = await rpc<ReadResult>("resources/read", { uri: "note://../secrets" });
+		expect(read.result).toBeUndefined();
+		expect(read.error?.code).toBe(-32602);
+	});
+
+	it("reports a damaged note as an internal error, not a crash", async () => {
+		const id = `note_${"b".repeat(32)}`;
+		await env.NOTES.put(`note:${id}`, "{not json");
+		const read = await rpc<ReadResult>("resources/read", { uri: `note://${id}` });
+		expect(read.error?.code).toBe(-32603);
+		expect(read.error?.message).toContain("delete_note");
+		await env.NOTES.delete(`note:${id}`);
+	});
+});
+
+type PromptList = { prompts: { name: string; arguments?: { name: string; required?: boolean }[] }[] };
+type PromptGet = { messages: { role: string; content: { type: string; text: string } }[] };
+
+describe("summarize_notes prompt", () => {
+	it("is listed with one optional tag argument", async () => {
+		const listed = await rpc<PromptList>("prompts/list", {});
+		const prompt = listed.result?.prompts.find((p) => p.name === "summarize_notes");
+		expect(prompt?.arguments).toEqual([expect.objectContaining({ name: "tag" })]);
+		expect(prompt?.arguments?.[0]?.required).not.toBe(true);
+	});
+
+	it("tells the model to use the notes tools and resources", async () => {
+		const got = await rpc<PromptGet>("prompts/get", { name: "summarize_notes" });
+		const text = got.result?.messages[0]?.content.text ?? "";
+		expect(got.result?.messages[0]?.role).toBe("user");
+		expect(text).toContain("list_notes");
+		expect(text).toContain("get_note");
+		expect(text).toContain("note://");
+		expect(text).toContain("all my notes");
+	});
+
+	it("narrows the summary to one category when a tag is given", async () => {
+		const got = await rpc<PromptGet>("prompts/get", { name: "summarize_notes", arguments: { tag: "supplier" } });
+		const text = got.result?.messages[0]?.content.text ?? "";
+		expect(text).toContain('"supplier" category');
+	});
+
+	it("rejects a tag that isn't a note category", async () => {
+		const got = await rpc<PromptGet>("prompts/get", { name: "summarize_notes", arguments: { tag: "urgent" } });
+		expect(got.result).toBeUndefined();
+		expect(got.error?.code).toBe(-32602);
+	});
+});
+
+describe("list-changed notifications", () => {
+	/** Reads SSE text from a stream until `needle` appears, or fails after a timeout. */
+	async function readUntil(
+		reader: ReadableStreamDefaultReader<Uint8Array>,
+		needle: string,
+		seen: { text: string },
+	): Promise<void> {
+		const decoder = new TextDecoder();
+		const deadline = Date.now() + 5_000;
+		while (!seen.text.includes(needle)) {
+			if (Date.now() > deadline) throw new Error(`Timed out waiting for ${needle}. Got: ${seen.text}`);
+			const { value, done } = await reader.read();
+			if (done) throw new Error(`Stream ended before ${needle}. Got: ${seen.text}`);
+			seen.text += decoder.decode(value, { stream: true });
+		}
+	}
+
+	async function openListen(): Promise<{ reader: ReadableStreamDefaultReader<Uint8Array>; seen: { text: string } }> {
+		const listen = await callMcp(nextId++, "subscriptions/listen", {
+			notifications: { resourcesListChanged: true },
+		});
+		expect(listen.status).toBe(200);
+		expect(listen.headers.get("Content-Type")).toContain("text/event-stream");
+		return { reader: (listen.body as ReadableStream<Uint8Array>).getReader(), seen: { text: "" } };
+	}
+
+	it("accepts a subscriptions/listen stream for resource list changes", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
+		const { reader, seen } = await openListen();
+		try {
+			// The ack echoes the filters the server honours. resourcesListChanged is
+			// only honoured when the server declares resources.listChanged, which
+			// the SDK does once the note template is registered.
+			await readUntil(reader, "notifications/subscriptions/acknowledged", seen);
+			expect(seen.text).toContain("resourcesListChanged");
+		} finally {
+			await reader.cancel();
+		}
+	});
+
+	// Skipped on purpose: it documents a Workers limit, see NOTES.md. The SDK's
+	// in-process bus writes the notice into the listen stream from inside the
+	// create_note request, and workerd refuses I/O on another request's stream
+	// ("Cannot perform I/O on behalf of a different request"), so the notice is
+	// lost. Delivering it needs a Durable Object that owns the listen streams
+	// (steps 11 and 15). Un-skip it when that lands.
+	it.skip("tells an open subscriptions/listen stream when a note is created", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
+		const { reader, seen } = await openListen();
+		try {
+			await readUntil(reader, "notifications/subscriptions/acknowledged", seen);
+			await createNote("Notify me", "A new note should reach the listener.");
+			await readUntil(reader, "notifications/resources/list_changed", seen);
+		} finally {
+			await reader.cancel();
+		}
 	});
 });

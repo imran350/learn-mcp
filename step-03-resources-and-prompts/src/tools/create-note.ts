@@ -1,6 +1,15 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { BODY_MAX, categorySchema, newNoteId, type Note, type NotesStore, noteSchema, TITLE_MAX } from "../notes.ts";
+import {
+	BODY_MAX,
+	categorySchema,
+	newNoteId,
+	type Note,
+	type NotesChanged,
+	type NotesStore,
+	noteSchema,
+	TITLE_MAX,
+} from "../notes.ts";
 import { withStoreErrors } from "./errors.ts";
 
 const inputSchema = z.object({
@@ -19,7 +28,7 @@ const inputSchema = z.object({
 	category: categorySchema.default("general"),
 });
 
-export function registerCreateNote(server: McpServer, store: NotesStore): void {
+export function registerCreateNote(server: McpServer, store: NotesStore, notesChanged: NotesChanged): void {
 	server.registerTool(
 		"create_note",
 		{
@@ -38,6 +47,8 @@ export function registerCreateNote(server: McpServer, store: NotesStore): void {
 				async () => {
 					const note: Note = { id: newNoteId(), title, body, category, createdAt: new Date().toISOString() };
 					await store.create(note);
+					// Only after the write succeeded: a failed save changes no list.
+					notesChanged();
 
 					return {
 						content: [{ type: "text", text: `Saved note "${note.title}" with ID ${note.id}.` }],

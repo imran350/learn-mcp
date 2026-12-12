@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { DamagedNoteError, type NotesStore, noteIdSchema } from "../notes.ts";
+import { DamagedNoteError, type NotesChanged, type NotesStore, noteIdSchema } from "../notes.ts";
 import { toolError, withStoreErrors } from "./errors.ts";
 
 const inputSchema = z.object({ id: noteIdSchema });
@@ -10,7 +10,7 @@ const outputSchema = z.object({
 	title: z.string().describe("The title of the note that was deleted, or \"(damaged note)\" if it couldn't be read."),
 });
 
-export function registerDeleteNote(server: McpServer, store: NotesStore): void {
+export function registerDeleteNote(server: McpServer, store: NotesStore, notesChanged: NotesChanged): void {
 	server.registerTool(
 		"delete_note",
 		{
@@ -46,6 +46,9 @@ export function registerDeleteNote(server: McpServer, store: NotesStore): void {
 					}
 
 					await store.delete(id);
+					// Only after the delete succeeded, and never for an unknown ID,
+					// which returned above without changing the list.
+					notesChanged();
 					const output = { id, title };
 
 					return {

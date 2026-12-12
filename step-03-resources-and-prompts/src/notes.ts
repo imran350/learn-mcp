@@ -45,6 +45,13 @@ export class DamagedNoteError extends Error {
 	}
 }
 
+/**
+ * Called after a note is created or deleted, so clients listening for changes
+ * hear that the resource list moved. It carries no data: clients re-read the
+ * list themselves.
+ */
+export type NotesChanged = () => void;
+
 const KEY_PREFIX = "note:";
 const keyFor = (id: string): string => `${KEY_PREFIX}${id}`;
 

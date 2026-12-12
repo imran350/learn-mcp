@@ -8,7 +8,18 @@ const MCP_ROUTE = "/mcp";
 // The handler is created once, when the isolate starts. It holds only
 // configuration and the factory, never request data, so sharing it is safe.
 // It calls createServer() for every request it answers on /mcp.
-const mcpHandler = createMcpHandler(createServer, { route: MCP_ROUTE });
+//
+// The handler also owns the change feed that subscriptions/listen streams read.
+// Each server it builds gets a callback that publishes "the resource list
+// changed" on that feed. The callback refers to mcpHandler lazily, only when a
+// note is created or deleted, by which time mcpHandler is set.
+//
+// The feed is an in-memory bus inside this isolate, so a notice reaches only
+// listen streams held open by this same isolate. See NOTES.md for why that is
+// enough for this step.
+const mcpHandler = createMcpHandler(() => createServer(() => mcpHandler.notify.resourcesChanged()), {
+	route: MCP_ROUTE,
+});
 
 export default {
 	fetch(request, env, ctx): Promise<Response> | Response {

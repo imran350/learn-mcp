@@ -1,4 +1,4 @@
-import { defineConfig } from "cf/config";
+import { bindings, defineConfig } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 export default defineConfig({
@@ -9,5 +9,11 @@ export default defineConfig({
 		// no nodejs_compat flag is needed.
 		compatibilityDate: "2026-12-12",
 		entrypoint,
+		env: {
+			// The notes live in Workers KV, readable from every copy of the Worker.
+			// The learn-mcp-step-02-notes namespace (`npx cf kv namespaces create`).
+			// An ID isn't a secret. Local dev and tests use a simulated namespace.
+			NOTES: bindings.kv({ id: "54ffa7c5a9f34a3a95e12cd875e04220" }),
+		},
 	},
 });

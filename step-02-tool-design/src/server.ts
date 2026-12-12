@@ -1,6 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { registerGetTime } from "./tools/get-time.ts";
-import { registerGreet } from "./tools/greet.ts";
+import { env } from "cloudflare:workers";
+import { NotesStore } from "./notes.ts";
+import { registerCreateNote } from "./tools/create-note.ts";
+import { registerDeleteNote } from "./tools/delete-note.ts";
+import { registerGetNote } from "./tools/get-note.ts";
+import { registerListNotes } from "./tools/list-notes.ts";
 
 /**
  * Builds a brand-new MCP server for ONE request.
@@ -13,11 +17,17 @@ import { registerGreet } from "./tools/greet.ts";
 export function createServer(): McpServer {
 	const server = new McpServer({
 		name: "learn-mcp-step-02",
-		version: "0.1.0",
+		version: "0.2.0",
 	});
 
-	registerGreet(server);
-	registerGetTime(server);
+	// The store wraps the NOTES KV binding from cloudflare.config.ts. Notes are
+	// never kept in this Worker's memory: KV is the only copy.
+	const store = new NotesStore(env.NOTES);
+
+	registerListNotes(server, store);
+	registerGetNote(server, store);
+	registerCreateNote(server, store);
+	registerDeleteNote(server, store);
 
 	return server;
 }

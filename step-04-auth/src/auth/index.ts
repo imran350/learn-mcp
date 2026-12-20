@@ -78,13 +78,29 @@ const companies: CompanyPolicy = {
 	},
 };
 
+/**
+ * Fail closed on a missing or weak secret. Without one, Better Auth falls back
+ * to a public default secret and only refuses it when it detects production
+ * through NODE_ENV, which a Worker doesn't reliably set. Anyone could then
+ * forge its signed cookies and OAuth requests. Refusing to start means a
+ * Worker deployed before its secret is set answers errors, never insecurely.
+ */
+function requireStrongSecret(secret: string | undefined): string {
+	if (!secret || secret.length < 32 || secret.startsWith("better-auth-secret-")) {
+		throw new Error(
+			"BETTER_AUTH_SECRET is missing or too weak. Set a random value of at least 32 characters with `npx cf workers secrets update BETTER_AUTH_SECRET` (or in .dev.vars locally).",
+		);
+	}
+	return secret;
+}
+
 /** The protected resource tokens must be made for: this Worker's /mcp URL. */
 export const MCP_RESOURCE = new URL(MCP_PATH, env.BETTER_AUTH_URL).toString();
 
 export const auth = betterAuth(
 	buildAuthOptions({
 		baseURL: env.BETTER_AUTH_URL,
-		secret: env.BETTER_AUTH_SECRET,
+		secret: requireStrongSecret(env.BETTER_AUTH_SECRET),
 		database: env.AUTH_DB,
 		companies,
 	}),

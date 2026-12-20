@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { env } from "cloudflare:workers";
+import type { Caller } from "./auth/caller.ts";
 import { type NotesChanged, NotesStore } from "./notes.ts";
 import { registerSummarizeNotes } from "./prompts/summarize-notes.ts";
 import { registerNoteResources } from "./resources/notes.ts";
@@ -7,6 +8,7 @@ import { registerCreateNote } from "./tools/create-note.ts";
 import { registerDeleteNote } from "./tools/delete-note.ts";
 import { registerGetNote } from "./tools/get-note.ts";
 import { registerListNotes } from "./tools/list-notes.ts";
+import { registerWhoAmI } from "./tools/who-am-i.ts";
 
 /**
  * Builds a brand-new MCP server for ONE request.
@@ -19,8 +21,13 @@ import { registerListNotes } from "./tools/list-notes.ts";
  * `notesChanged` tells listening clients the note list moved. It comes from the
  * handler in index.ts, because the change feed belongs to the handler, not to
  * this short-lived server.
+ *
+ * `caller` is who is calling: user ID, the company chosen when they connected
+ * (from the verified token) and their current role (from D1, this request).
+ * It is built in index.ts after the token is verified, and every tool that
+ * needs identity gets it from here, never from its own arguments.
  */
-export function createServer(notesChanged: NotesChanged): McpServer {
+export function createServer(notesChanged: NotesChanged, caller: Caller): McpServer {
 	const server = new McpServer({
 		name: "learn-mcp-step-04",
 		version: "0.4.0",
@@ -40,6 +47,10 @@ export function createServer(notesChanged: NotesChanged): McpServer {
 	registerNoteResources(server, store);
 
 	registerSummarizeNotes(server);
+
+	// Identity from the verified token and D1, never from the model.
+	// Prompt 6 passes `caller` to the notes store to make notes per-user.
+	registerWhoAmI(server, caller);
 
 	return server;
 }

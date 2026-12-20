@@ -1,6 +1,6 @@
 import { betterAuth, type User } from "better-auth";
 import { env } from "cloudflare:workers";
-import { buildAuthOptions, type CompanyPolicy } from "./options.ts";
+import { buildAuthOptions, type CompanyPolicy, MCP_PATH } from "./options.ts";
 
 /**
  * The Worker's one Better Auth instance.
@@ -77,6 +77,9 @@ const companies: CompanyPolicy = {
 		throw new Error("Choose which company this connection is for before giving consent.");
 	},
 };
+
+/** The protected resource tokens must be made for: this Worker's /mcp URL. */
+export const MCP_RESOURCE = new URL(MCP_PATH, env.BETTER_AUTH_URL).toString();
 
 export const auth = betterAuth(
 	buildAuthOptions({

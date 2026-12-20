@@ -1,70 +1,31 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { callMcp as callMcpAs, callTool as callToolAs, connectNewUser, type ToolResult } from "./helpers.ts";
 
 // These tests run inside the Workers runtime (workerd) through
 // @cloudflare/vitest-plugin, and call the real Worker from src/index.ts.
-// NOTES is a simulated KV namespace, so nothing touches your Cloudflare account.
+// NOTES is a simulated KV namespace and AUTH_DB a simulated D1, so nothing
+// touches your Cloudflare account.
+//
+// /mcp now needs a token, so every test here calls as one signed-in user,
+// connected once through the real OAuth flow (see test/helpers.ts). The auth
+// checks themselves are in auth.test.ts.
 
-const PROTOCOL_VERSION = "2026-07-28";
+let token: string;
+beforeAll(async () => {
+	token = (await connectNewUser()).token;
+}, 20_000);
 
-/** Sends one stateless MCP request to /mcp, the way a 2026-07-28 client does. */
-async function callMcp(
-	id: number,
-	method: string,
-	params: Record<string, unknown>,
-): Promise<Response> {
-	const headers: Record<string, string> = {
-		// Real clients always send Host. The handler checks it (to block DNS
-		// rebinding attacks on a local server) and answers 403 when it's missing.
-		Host: "localhost",
-		"Content-Type": "application/json",
-		Accept: "application/json, text/event-stream",
-		"MCP-Protocol-Version": PROTOCOL_VERSION,
-		// The spec repeats the method (and tool name) in headers so gateways can
-		// route without reading the body; the server checks they match the body.
-		"Mcp-Method": method,
-	};
-	// Mcp-Name mirrors params.name (tools/call, prompts/get) or params.uri
-	// (resources/read); the server rejects the request with 400 if it's missing.
-	if (typeof params.name === "string") headers["Mcp-Name"] = params.name;
-	else if (typeof params.uri === "string") headers["Mcp-Name"] = params.uri;
+let nextId = 1;
 
-	return exports.default.fetch("http://localhost/mcp", {
-		method: "POST",
-		headers,
-		body: JSON.stringify({
-			jsonrpc: "2.0",
-			id,
-			method,
-			params: {
-				...params,
-				// No handshake: every request carries its version and capabilities.
-				_meta: {
-					"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-					"io.modelcontextprotocol/clientCapabilities": {},
-					"io.modelcontextprotocol/clientInfo": { name: "vitest", version: "0" },
-				},
-			},
-		}),
-	});
+/** Sends one MCP request as the test user. */
+function callMcp(id: number, method: string, params: Record<string, unknown>): Promise<Response> {
+	return callMcpAs(token, id, method, params);
 }
 
-type ToolResult = {
-	isError?: boolean;
-	content: { type: string; text: string }[];
-	structuredContent?: Record<string, unknown>;
-};
-
-let nextId = 1000;
-
-/** Calls one tool and returns its result, failing the test on a non-200. */
-async function callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-	const response = await callMcp(nextId++, "tools/call", { name, arguments: args });
-	expect(response.status).toBe(200);
-	const body = (await response.json()) as { result?: ToolResult; error?: { message: string } };
-	// A schema rejection comes back as a tool error result, not a JSON-RPC error.
-	expect(body.error).toBeUndefined();
-	return body.result as ToolResult;
+/** Calls one tool as the test user. */
+function callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+	return callToolAs(token, name, args);
 }
 
 type Note = { id: string; title: string; body: string; category: string; createdAt: string };
@@ -76,7 +37,7 @@ type Note = { id: string; title: string; body: string; category: string; created
 const SLOW_TEST_TIMEOUT_MS = 20_000;
 
 describe("notes tools", () => {
-	it("lists exactly the four notes tools", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
+	it("lists the four notes tools and who_am_i", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
 		const response = await callMcp(1, "tools/list", {});
 		const body = (await response.json()) as { result: { tools: { name: string }[] } };
 		expect(body.result.tools.map((t) => t.name).sort()).toEqual([
@@ -84,6 +45,7 @@ describe("notes tools", () => {
 			"delete_note",
 			"get_note",
 			"list_notes",
+			"who_am_i",
 		]);
 	});
 

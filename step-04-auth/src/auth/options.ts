@@ -91,6 +91,15 @@ export function buildAuthOptions(setup: AuthSetup) {
 			enabled: true,
 			storage: "database",
 		},
+		// Rate limits are counted per IP address. Better Auth reads
+		// X-Forwarded-For by default, which any caller can set to dodge the
+		// limits. On Cloudflare, CF-Connecting-IP is set by Cloudflare's edge
+		// and can't be faked from outside, so trust only that header.
+		advanced: {
+			ipAddress: {
+				ipAddressHeaders: ["cf-connecting-ip"],
+			},
+		},
 
 		// The jwt() plugin's /token route hands out session JWTs, which share
 		// the access tokens' signing key. Turning it off means a session JWT can

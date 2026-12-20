@@ -12,8 +12,12 @@ import { callMcp as callMcpAs, callTool as callToolAs, connectNewUser, type Tool
 // checks themselves are in auth.test.ts.
 
 let token: string;
+/** The KV key a note of the test user's lives under (org:<orgId>:user:<userId>:note:<id>). */
+let keyOf: (noteId: string) => string;
 beforeAll(async () => {
-	token = (await connectNewUser()).token;
+	const me = await connectNewUser();
+	token = me.token;
+	keyOf = (noteId) => `org:${me.orgId}:user:${me.userId}:note:${noteId}`;
 }, 20_000);
 
 let nextId = 1;
@@ -37,13 +41,14 @@ type Note = { id: string; title: string; body: string; category: string; created
 const SLOW_TEST_TIMEOUT_MS = 20_000;
 
 describe("notes tools", () => {
-	it("lists the four notes tools and who_am_i", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
+	it("lists the four notes tools, who_am_i and list_company_members", { timeout: SLOW_TEST_TIMEOUT_MS }, async () => {
 		const response = await callMcp(1, "tools/list", {});
 		const body = (await response.json()) as { result: { tools: { name: string }[] } };
 		expect(body.result.tools.map((t) => t.name).sort()).toEqual([
 			"create_note",
 			"delete_note",
 			"get_note",
+			"list_company_members",
 			"list_notes",
 			"who_am_i",
 		]);
@@ -102,7 +107,7 @@ describe("notes tools", () => {
 
 	it("reports a damaged note clearly and still lets it be deleted", async () => {
 		const id = `note_${"a".repeat(32)}`;
-		await env.NOTES.put(`note:${id}`, "{not json");
+		await env.NOTES.put(keyOf(id), "{not json");
 
 		const read = await callTool("get_note", { id });
 		expect(read.isError).toBe(true);
@@ -111,7 +116,7 @@ describe("notes tools", () => {
 
 		const deleted = await callTool("delete_note", { id });
 		expect(deleted.isError).toBeUndefined();
-		expect(await env.NOTES.get(`note:${id}`)).toBeNull();
+		expect(await env.NOTES.get(keyOf(id))).toBeNull();
 	});
 
 	it("says when a cursor page is empty instead of 'No notes found'", async () => {
@@ -231,11 +236,11 @@ describe("notes as resources", () => {
 
 	it("reports a damaged note as an internal error, not a crash", async () => {
 		const id = `note_${"b".repeat(32)}`;
-		await env.NOTES.put(`note:${id}`, "{not json");
+		await env.NOTES.put(keyOf(id), "{not json");
 		const read = await rpc<ReadResult>("resources/read", { uri: `note://${id}` });
 		expect(read.error?.code).toBe(-32603);
 		expect(read.error?.message).toContain("delete_note");
-		await env.NOTES.delete(`note:${id}`);
+		await env.NOTES.delete(keyOf(id));
 	});
 });
 

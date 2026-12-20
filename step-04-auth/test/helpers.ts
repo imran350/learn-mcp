@@ -72,35 +72,60 @@ export interface Connection {
 	userId: string;
 	orgId: string;
 	email: string;
+	/** The test password, so a later connect() can sign the same user in again. */
+	password: string;
+	/** The HTML of /select-company, when the picker was shown. */
+	pickerHtml?: string;
+	/** False when consent for this app and company was already given. */
+	consentShown: boolean;
 }
 
+export interface ConnectOptions {
+	scope?: string;
+	/** Sign in as this existing user instead of creating a new account. */
+	signInAs?: { email: string; password: string };
+	/** The company to choose if /select-company appears. */
+	pickCompany?: string;
+}
+
+const TEST_PASSWORD = "correct-horse-battery";
 let userCounter = 0;
 
 /**
- * Creates a new user (and so a new personal company) and connects them,
- * exactly as Claude would: authorize, sign up on /sign-in, allow on /consent,
- * then swap the code for a token.
+ * Connects a user exactly as Claude would: authorize, sign up or sign in on
+ * /sign-in, pick a company on /select-company if asked, allow on /consent,
+ * then swap the code for a token. Without signInAs it creates a new user (and
+ * so a new personal company).
  */
-export async function connectNewUser(scope = "openid profile offline_access notes"): Promise<Connection> {
+export async function connect(options: ConnectOptions = {}): Promise<Connection> {
+	const scope = options.scope ?? "openid profile offline_access notes";
 	const client = await testClient();
 	const { verifier, challenge } = await pkce();
 	const jar = new CookieJar();
-	// Each test user signs in from their own address, like separate people do.
+	// Each connection comes from its own address, like separate people do.
 	// Better Auth rate-limits per CF-Connecting-IP, so sharing one address would
 	// trip the sign-in and consent limits after a few users (which is the point
 	// of the limits).
-	const ip = `203.0.113.${(userCounter % 250) + 1}`;
-	const json = (body: unknown) => ({
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			Accept: "application/json",
-			Origin: BASE,
-			Cookie: jar.header(),
-			"CF-Connecting-IP": ip,
-		},
-		body: JSON.stringify(body),
-	});
+	const ip = `203.0.113.${(userCounter++ % 250) + 1}`;
+	const post = (path: string, body: unknown) =>
+		call(path, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Accept: "application/json",
+				Origin: BASE,
+				Cookie: jar.header(),
+				"CF-Connecting-IP": ip,
+			},
+			body: JSON.stringify(body),
+		});
+	/** Posts, keeps cookies, and returns the next URL Better Auth sends us to. */
+	const step = async (path: string, body: unknown): Promise<string> => {
+		const response = await post(path, body);
+		jar.store(response);
+		expect(response.status, `${path} failed`).toBe(200);
+		return ((await response.json()) as { url: string }).url;
+	};
 
 	const authorizeQuery = new URLSearchParams({
 		response_type: "code",
@@ -120,19 +145,36 @@ export async function connectNewUser(scope = "openid profile offline_access note
 	const signInUrl = authorize.headers.get("Location") ?? "";
 	expect(new URL(signInUrl, BASE).pathname).toBe("/sign-in");
 
-	const email = `user-${Date.now()}-${userCounter++}@example.test`;
-	const signUp = await call(
-		"/api/auth/sign-up/email",
-		json({ name: `Test User ${userCounter}`, email, password: "correct-horse-battery", oauth_query: signedQuery(signInUrl) }),
-	);
-	jar.store(signUp);
-	expect(signUp.status).toBe(200);
-	const consentUrl = ((await signUp.json()) as { url: string }).url;
-	expect(new URL(consentUrl, BASE).pathname).toBe("/consent");
+	const email = options.signInAs?.email ?? `user-${Date.now()}-${userCounter}@example.test`;
+	const password = options.signInAs?.password ?? TEST_PASSWORD;
+	let next = options.signInAs
+		? await step("/api/auth/sign-in/email", { email, password, oauth_query: signedQuery(signInUrl) })
+		: await step("/api/auth/sign-up/email", {
+				name: `Test User ${userCounter}`,
+				email,
+				password,
+				oauth_query: signedQuery(signInUrl),
+			});
 
-	const consent = await call("/api/auth/oauth2/consent", json({ accept: true, oauth_query: signedQuery(consentUrl) }));
-	expect(consent.status).toBe(200);
-	const callback = new URL(((await consent.json()) as { url: string }).url);
+	let pickerHtml: string | undefined;
+	if (new URL(next, BASE).pathname === "/select-company") {
+		// The same two calls the picker page's script makes.
+		const page = await call(next, { headers: { Cookie: jar.header() } });
+		expect(page.status).toBe(200);
+		pickerHtml = await page.text();
+		expect(options.pickCompany, "the picker appeared but no company was chosen").toBeTypeOf("string");
+		const setActive = await post("/api/auth/organization/set-active", { organizationId: options.pickCompany });
+		jar.store(setActive);
+		expect(setActive.status).toBe(200);
+		next = await step("/api/auth/oauth2/continue", { postLogin: true, oauth_query: signedQuery(next) });
+	}
+	// Consent is remembered per app, user and company: a repeat connection to
+	// the same company goes straight back to the app with a code.
+	const consentShown = new URL(next, BASE).pathname === "/consent";
+	const callback = consentShown
+		? new URL(await step("/api/auth/oauth2/consent", { accept: true, oauth_query: signedQuery(next) }))
+		: new URL(next, BASE);
+	expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT_URI);
 	const code = callback.searchParams.get("code") ?? "";
 
 	const tokenResponse = await call("/api/auth/oauth2/token", {
@@ -150,7 +192,12 @@ export async function connectNewUser(scope = "openid profile offline_access note
 	expect(tokenResponse.status).toBe(200);
 	const token = ((await tokenResponse.json()) as { access_token: string }).access_token;
 	const claims = decodeClaims(token);
-	return { token, userId: String(claims.sub), orgId: String(claims.org_id), email };
+	return { token, userId: String(claims.sub), orgId: String(claims.org_id), email, password, pickerHtml, consentShown };
+}
+
+/** A brand-new user in their own personal company, connected with these scopes. */
+export function connectNewUser(scope?: string): Promise<Connection> {
+	return connect({ scope });
 }
 
 /** Reads a JWT's payload without verifying it (the server does that). */

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type Owner, userPrefix } from "./tenant.ts";
 
 // Everything about how a note looks and where it is stored lives here, so the
 // four tools share one set of rules and one KV key layout.
@@ -52,20 +53,32 @@ export class DamagedNoteError extends Error {
  */
 export type NotesChanged = () => void;
 
-const KEY_PREFIX = "note:";
-const keyFor = (id: string): string => `${KEY_PREFIX}${id}`;
-
 export function newNoteId(): string {
 	return `note_${crypto.randomUUID().replaceAll("-", "")}`;
 }
 
 /**
- * A thin wrapper over the NOTES KV namespace. It holds only the binding, never
- * note data, so every read goes to KV and any copy of the Worker sees the same
- * notes.
+ * A thin wrapper over the NOTES KV namespace for ONE owner: one user in one
+ * company. It holds only the binding and the owner's key prefix, never note
+ * data, so every read goes to KV and any copy of the Worker sees the same notes.
+ *
+ * Every key is `org:<orgId>:user:<userId>:note:<noteId>`. The owner comes from
+ * the verified Caller, so a tool can only ever reach its own caller's notes:
+ * another user's note ID simply names a key this store never builds.
  */
 export class NotesStore {
-	constructor(private readonly kv: KVNamespace) {}
+	private readonly prefix: string;
+
+	constructor(
+		private readonly kv: KVNamespace,
+		owner: Owner,
+	) {
+		this.prefix = `${userPrefix(owner)}note:`;
+	}
+
+	private keyFor(id: string): string {
+		return `${this.prefix}${id}`;
+	}
 
 	async create(note: Note): Promise<void> {
 		const summary: NoteSummary = {
@@ -74,11 +87,11 @@ export class NotesStore {
 			category: note.category,
 			createdAt: note.createdAt,
 		};
-		await this.kv.put(keyFor(note.id), JSON.stringify(note), { metadata: summary });
+		await this.kv.put(this.keyFor(note.id), JSON.stringify(note), { metadata: summary });
 	}
 
 	async get(id: string): Promise<Note | null> {
-		const stored = await this.kv.get(keyFor(id), "text");
+		const stored = await this.kv.get(this.keyFor(id), "text");
 		if (stored === null) return null;
 
 		// Parse rather than cast, so a damaged value is caught here instead of
@@ -91,12 +104,12 @@ export class NotesStore {
 	}
 
 	async delete(id: string): Promise<void> {
-		await this.kv.delete(keyFor(id));
+		await this.kv.delete(this.keyFor(id));
 	}
 
 	/** One page of note summaries, in KV key order, with a cursor for the next page. */
 	async list(limit: number, cursor?: string): Promise<{ notes: NoteSummary[]; nextCursor?: string }> {
-		const page = await this.kv.list<NoteSummary>({ prefix: KEY_PREFIX, limit, cursor });
+		const page = await this.kv.list<NoteSummary>({ prefix: this.prefix, limit, cursor });
 		// A key whose metadata is missing or damaged is left out of the list, so
 		// one bad entry can't break the whole page. get_note reports it instead.
 		const notes = page.keys.flatMap((key) => {

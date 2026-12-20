@@ -7,6 +7,7 @@ import { registerNoteResources } from "./resources/notes.ts";
 import { registerCreateNote } from "./tools/create-note.ts";
 import { registerDeleteNote } from "./tools/delete-note.ts";
 import { registerGetNote } from "./tools/get-note.ts";
+import { registerListCompanyMembers } from "./tools/list-company-members.ts";
 import { registerListNotes } from "./tools/list-notes.ts";
 import { registerWhoAmI } from "./tools/who-am-i.ts";
 
@@ -35,7 +36,9 @@ export function createServer(notesChanged: NotesChanged, caller: Caller): McpSer
 
 	// The store wraps the NOTES KV binding from cloudflare.config.ts. Notes are
 	// never kept in this Worker's memory: KV is the only copy.
-	const store = new NotesStore(env.NOTES);
+	// It is scoped to this caller (their company and user, from the verified
+	// token), so every tool and resource below sees only the caller's own notes.
+	const store = new NotesStore(env.NOTES, caller);
 
 	// The same notes, three ways: tools the model calls, resources the user or
 	// host attaches, and a prompt the user picks.
@@ -49,8 +52,10 @@ export function createServer(notesChanged: NotesChanged, caller: Caller): McpSer
 	registerSummarizeNotes(server);
 
 	// Identity from the verified token and D1, never from the model.
-	// Prompt 6 passes `caller` to the notes store to make notes per-user.
 	registerWhoAmI(server, caller);
+	// Admin-only. Listed for everyone, but the handler checks the caller's
+	// current role on every call: hiding a tool doesn't stop a direct call.
+	registerListCompanyMembers(server, caller);
 
 	return server;
 }

@@ -1,6 +1,13 @@
 import { requireMcpAuth } from "@better-auth/mcp";
 import { createMcpHandler } from "agents/mcp/server";
-import { callerFromAuthInfo, rejectionResponse, resolveCaller, toAuthInfo } from "./auth/caller.ts";
+import {
+	callerFromAuthInfo,
+	isAccessToken,
+	notAnAccessTokenResponse,
+	rejectionResponse,
+	resolveCaller,
+	toAuthInfo,
+} from "./auth/caller.ts";
 import { auth, MCP_RESOURCE } from "./auth/index.ts";
 import { AUTH_BASE_PATH, CONSENT_PAGE, MCP_PATH, NOTES_SCOPE, SELECT_COMPANY_PAGE, SIGN_IN_PAGE } from "./auth/options.ts";
 import { renderConsent, renderSelectCompany, renderSignIn } from "./pages.ts";
@@ -44,6 +51,10 @@ function bearerToken(request: Request): string {
 const protectedMcp = requireMcpAuth(
 	auth,
 	async (request, claims) => {
+		// Signature, issuer, audience, expiry and scope are verified. Also insist
+		// the token is an access token (typ at+jwt), not another JWT we signed.
+		if (!isAccessToken(bearerToken(request))) return notAnAccessTokenResponse(MCP_RESOURCE);
+
 		// The token is valid. Now: who is this, for which company, and what is
 		// their role right now? The role is looked up in D1 on every request.
 		const caller = await resolveCaller(claims);

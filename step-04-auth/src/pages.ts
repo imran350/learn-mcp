@@ -1,3 +1,4 @@
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { auth, listMemberships } from "./auth/index.ts";
 import { AUTH_BASE_PATH, NOTES_SCOPE } from "./auth/options.ts";
 
@@ -34,6 +35,15 @@ function escapeHtml(value: string): string {
 		.replaceAll("'", "&#39;");
 }
 
+/** The host of a URL, for display; undefined if it isn't a URL. */
+function hostOf(value: string): string | undefined {
+	try {
+		return new URL(value).host || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * JSON to place inside a <script> tag. Browsers don't decode HTML entities
  * there, so instead of escapeHtml we escape `<` (and the two line separators
@@ -58,6 +68,20 @@ export function signedOAuthQuery(search: string): string | undefined {
 		if (key === "sig" || key === "ba_param" || signedNames.has(key)) signed.append(key, value);
 	}
 	return signed.toString();
+}
+
+/**
+ * The page's signed OAuth request, only if its signature and expiry check out
+ * with our secret. Better Auth would reject a forged request when the page
+ * posts it back anyway; checking first means we never render a sign-in or
+ * consent page (with an app name, scopes or redirect) that Better Auth didn't
+ * issue, which Better Auth's docs ask for before showing consent.
+ */
+async function verifiedOAuthQuery(request: Request): Promise<string | undefined> {
+	const signed = signedOAuthQuery(new URL(request.url).search);
+	if (!signed) return undefined;
+	const { secret } = await auth.$context;
+	return (await verifyOAuthQueryParams(signed, secret)) ? signed : undefined;
 }
 
 /** Shared script: post JSON to an auth route, then follow the URL it returns. */
@@ -107,7 +131,7 @@ function page(title: string, body: string, oauthQuery: string | undefined, extra
 	label { display: block; margin: .75rem 0 .25rem; }
 	input { width: 100%; padding: .5rem; box-sizing: border-box; }
 	button { margin-top: 1rem; padding: .5rem 1rem; }
-	.muted { color: #6e6e73; } #error { color: #b3261e; min-height: 1.5em; }
+	.muted { color: #6e6e73; } .warn { color: #8a4b00; background: #fff4e5; padding: .5rem .75rem; border-radius: 6px; } #error { color: #b3261e; min-height: 1.5em; }
 	ul { padding-left: 1.2rem; }
 </style>
 </head>
@@ -143,8 +167,8 @@ function missingRequest(): Response {
 }
 
 /** /sign-in: sign in, or create an account (which also creates a personal company). */
-export function renderSignIn(request: Request): Response {
-	const oauthQuery = signedOAuthQuery(new URL(request.url).search);
+export async function renderSignIn(request: Request): Promise<Response> {
+	const oauthQuery = await verifiedOAuthQuery(request);
 	if (!oauthQuery) return missingRequest();
 
 	return page(
@@ -186,7 +210,7 @@ async function companiesFor(userId: string): Promise<Array<{ id: string; name: s
 
 /** /select-company: shown only when the user belongs to more than one company. */
 export async function renderSelectCompany(request: Request): Promise<Response> {
-	const oauthQuery = signedOAuthQuery(new URL(request.url).search);
+	const oauthQuery = await verifiedOAuthQuery(request);
 	if (!oauthQuery) return missingRequest();
 	const session = await auth.api.getSession({ headers: request.headers });
 	if (!session) return missingRequest();
@@ -229,26 +253,39 @@ ${options}
 
 /** /consent: what the app is asking for, for which company, with Allow and Deny. */
 export async function renderConsent(request: Request): Promise<Response> {
-	const url = new URL(request.url);
-	const oauthQuery = signedOAuthQuery(url.search);
+	const oauthQuery = await verifiedOAuthQuery(request);
 	if (!oauthQuery) return missingRequest();
 	const session = await auth.api.getSession({ headers: request.headers });
 	if (!session) return missingRequest();
 
-	const clientId = url.searchParams.get("client_id") ?? "";
+	// Read everything shown from the verified, signed request, not the raw URL.
+	const request_ = new URLSearchParams(oauthQuery);
+	const clientId = request_.get("client_id") ?? "";
 	const { adapter } = await auth.$context;
-	const client = await adapter.findOne<{ name?: string | null }>({
+	const client = await adapter.findOne<{ name?: string | null; clientDiscoveryId?: string | null }>({
 		model: "oauthClient",
 		where: [{ field: "clientId", value: clientId }],
 	});
-	const appName = client?.name || clientId || "An app";
+	if (!client) return missingRequest();
+	const appName = client.name || "An app";
 
 	const companies = await companiesFor(session.user.id);
 	const active = (session.session as Record<string, unknown>).activeOrganizationId;
 	const company = companies.length === 1 ? companies[0] : companies.find((c) => c.id === active);
 
-	const scopes = (url.searchParams.get("scope") ?? "").split(" ").filter(Boolean);
+	const scopes = (request_.get("scope") ?? "").split(" ").filter(Boolean);
 	const scopeList = scopes.map((s) => `<li>${escapeHtml(SCOPE_TEXT[s] ?? s)}</li>`).join("\n");
+
+	// Who vouches for the app's name? A CIMD client's ID is the HTTPS address
+	// of its own metadata document, so its host (chatgpt.com, claude.ai) is
+	// proof of who it is. A DCR client registered itself: its name is whatever
+	// it typed, so we say so plainly. Showing where the code will be sent is
+	// what lets a person spot an app called "Claude" that sends them elsewhere.
+	const verifiedHost = client.clientDiscoveryId === "cimd" ? hostOf(clientId) : undefined;
+	const redirectHost = hostOf(request_.get("redirect_uri") ?? "");
+	const identity = verifiedHost
+		? `<p class="muted">Verified: this app's details are published at <strong>${escapeHtml(verifiedHost)}</strong>.</p>`
+		: `<p class="warn">Unverified app: it registered itself, so its name could be anything. Only allow it if you just added Stockroom in your AI app yourself.</p>`;
 
 	return page(
 		"Allow access?",
@@ -258,7 +295,8 @@ export async function renderConsent(request: Request): Promise<Response> {
 <ul>
 ${scopeList}
 </ul>
-<p class="muted">You can disconnect it at any time from your AI app's connector settings.</p>
+${identity}
+<p class="muted">If you allow, you'll be sent back to <strong>${escapeHtml(redirectHost ?? "the app")}</strong>. You can disconnect it at any time from your AI app's connector settings.</p>
 <button data-action="/oauth2/consent" data-body='{"accept":true}'>Allow</button>
 <button data-action="/oauth2/consent" data-body='{"accept":false}'>Deny</button>`,
 		oauthQuery,

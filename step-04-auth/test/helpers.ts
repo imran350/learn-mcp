@@ -78,6 +78,10 @@ export interface Connection {
 	pickerHtml?: string;
 	/** False when consent for this app and company was already given. */
 	consentShown: boolean;
+	/** The HTML of /consent, when it was shown. */
+	consentHtml?: string;
+	/** The OpenID Connect ID token issued beside the access token, if any. */
+	idToken?: string;
 }
 
 export interface ConnectOptions {
@@ -171,6 +175,12 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 	// Consent is remembered per app, user and company: a repeat connection to
 	// the same company goes straight back to the app with a code.
 	const consentShown = new URL(next, BASE).pathname === "/consent";
+	let consentHtml: string | undefined;
+	if (consentShown) {
+		const page = await call(next, { headers: { Cookie: jar.header() } });
+		expect(page.status).toBe(200);
+		consentHtml = await page.text();
+	}
 	const callback = consentShown
 		? new URL(await step("/api/auth/oauth2/consent", { accept: true, oauth_query: signedQuery(next) }))
 		: new URL(next, BASE);
@@ -190,9 +200,20 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 		}),
 	});
 	expect(tokenResponse.status).toBe(200);
-	const token = ((await tokenResponse.json()) as { access_token: string }).access_token;
+	const tokens = (await tokenResponse.json()) as { access_token: string; id_token?: string };
+	const token = tokens.access_token;
 	const claims = decodeClaims(token);
-	return { token, userId: String(claims.sub), orgId: String(claims.org_id), email, password, pickerHtml, consentShown };
+	return {
+		token,
+		userId: String(claims.sub),
+		orgId: String(claims.org_id),
+		email,
+		password,
+		pickerHtml,
+		consentShown,
+		consentHtml,
+		idToken: tokens.id_token,
+	};
 }
 
 /** A brand-new user in their own personal company, connected with these scopes. */

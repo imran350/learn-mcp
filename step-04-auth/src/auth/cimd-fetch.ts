@@ -53,6 +53,23 @@ export function assertFetchableMetadataUrl(url: URL): void {
 	if (isIpLiteral(url.hostname)) {
 		throw new MetadataFetchError("Client metadata URLs must use a host name, not an IP address.");
 	}
+	if (!isPublicHostName(url.hostname)) {
+		throw new MetadataFetchError(`Client metadata must come from a public host, not ${url.hostname}.`);
+	}
+}
+
+/**
+ * Names that only mean something on a private network: single-label hosts
+ * ("intranet"), localhost and the reserved local suffixes. cimd() already
+ * checks client_id URLs for public hosts; this repeats it at the network edge
+ * so the jwks_uri fetches are covered too.
+ */
+const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".intranet", ".home.arpa", ".lan", ".corp"];
+
+function isPublicHostName(hostname: string): boolean {
+	const host = hostname.toLowerCase().replace(/\.$/, "");
+	if (!host.includes(".") || host === "localhost") return false;
+	return !PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
 
 /** Reads at most `limit` bytes, failing as soon as the body grows past it. */

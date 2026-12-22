@@ -61,9 +61,10 @@ Known gaps, not fixed in this step:
 - `npm test`: 5 test files, 64 passed, 1 skipped (the notification-listening test, skipped since step 03).
 - The typecheck is clean.
 
-Defence video: [link]
+Defence video: [https://youtu.be/kgM6xYAUqwI]
 
 Reflection:
-
-
+- What I learned: Company identity must come only from the verified token, never from tool input. Role is checked in the database on every request, so demotion works immediately.
+- What was hard: Tenant isolation and the security review — ID tokens accepted as access tokens, unsigned OAuth queries, and the CIMD fetcher reaching internal names. Tests proved each fix.
+- What I will learn next: Neon Postgres and schema design, so notes move from KV to a real relational database.
 

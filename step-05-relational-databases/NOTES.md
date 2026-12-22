@@ -1,0 +1,146 @@
+# Step 05 notes
+
+- 2026-12-22: `0002_staging_flat_sales.sql` was corrected before its first commit (the bubble-wrap category conflict it describes was missing from the data), so the dev branch `step-05-dev` was reset (staging schema dropped, its `schema_migrations` row removed) and the corrected file re-applied.
+
+## From one flat table to 3NF
+
+The sheet, `staging.flat_sales` (0002), has 245 rows, one per order line, with the customer and product details repeated on each. Each normal form is one migration. The 1NF and 2NF tables stay in `staging` so every stage can be queried; the final tables are in `public`.
+
+In every table the company, `org_id`, is part of the key. It is left out of the rules below to keep them readable.
+
+### 1NF: one value per cell (0003)
+
+**Rule.** Every cell holds one value, and there are no repeating groups.
+
+**What breaks it.** `product_name`, `product_category`, `quantity` and `unit_price`. Four rows hold lists in them:
+
+| order_no | product_name | quantity | unit_price |
+| --- | --- | --- | --- |
+| SO-2026-0121 | Packing Tape (6-pack); Bubble Wrap Roll 50m | 4; 2 | 950.00; 2400.00 |
+
+**The fix.** `staging.sales_1nf` has one row per product on an order. Those 4 rows become 10, so 245 rows become 251. `quantity` and `unit_price` are now real numbers, so they can be summed and checked.
+
+**Still wrong.** The customer and product details are still repeated on every row.
+
+### 2NF: depend on the whole key (0004)
+
+**Rule.** 1NF, and every non-key column depends on the whole key, not just part of it.
+
+**What breaks it.** A line is identified by (`order_no`, `product_name`), but:
+
+- `order_date`, `customer_name`, `customer_email` and `customer_city` depend on `order_no` alone.
+- `product_category` depends on `product_name` alone.
+
+`quantity` and `unit_price` need both, so they stay on the line.
+
+**The fix.** `staging.orders_2nf`, `staging.products_2nf` and `staging.order_items_2nf`.
+
+**A decision.** A product now has one row, so it can have only one category. Bubble wrap was split almost evenly between "Packaging" and "Packing", so counting couldn't settle it. The migration says outright that "Packing" is a misspelling.
+
+**Still wrong.** Al-Noor Traders' city is stored once per order: 12 orders say Islamabad and 3 say Rawalpindi.
+
+### 3NF: depend on nothing but the key (0005)
+
+**Rule.** 2NF, and no non-key column depends on another non-key column.
+
+**What breaks it.** In `staging.orders_2nf`, `customer_name` and `customer_city` depend on `customer_email`, which isn't the key. They are facts about the customer, not the order.
+
+**The fix.** `customers` holds each customer once, and `orders` points at it. Al-Noor Traders has one row and one city, Islamabad (Rawalpindi was an old branch address).
+
+**Categories are a design choice, not a 3NF repair.** A product's category depends only on the product, so `products_2nf` was already fine. With a `categories` table, a product must point at a category that exists, so "Packing" can't come back as a typo.
+
+**Nothing was lost.** 0005 compares its lines and revenue with 1NF and rolls back if they differ. Every stage has 251 lines, 125 orders and PKR 2,902,350.
+
+### The copy kept on purpose: `order_items.unit_price`
+
+`unit_price` looks like a repeat of `products.list_price`, but they are two different facts: what this order paid, and what the product costs today. The steel shelf sold for 18,500 until June and 19,900 from July. If lines read the price from `products`, the July rise would have rewritten January's sales.
+
+The sheet had no catalog price, so `list_price` starts as the price of each product's latest sale.
+
+## The final design
+
+```mermaid
+erDiagram
+    customers ||--o{ orders : places
+    orders ||--o{ order_items : contains
+    products ||--o{ order_items : "sold as"
+    categories ||--o{ products : groups
+
+    customers {
+        text org_id PK, UK
+        bigint customer_id PK
+        text name
+        text email UK
+        text city
+    }
+    categories {
+        text org_id PK, UK
+        bigint category_id PK
+        text name UK
+    }
+    products {
+        text org_id PK, FK, UK
+        bigint product_id PK
+        bigint category_id FK
+        text name UK
+        numeric list_price "today's price"
+    }
+    orders {
+        text org_id PK, FK, UK
+        bigint order_id PK
+        bigint customer_id FK
+        text order_no UK
+        date order_date
+    }
+    order_items {
+        text org_id PK, FK, UK
+        bigint order_id PK, FK, UK
+        integer line_no PK
+        bigint product_id FK, UK
+        integer quantity
+        numeric unit_price "price paid, a copy on purpose"
+    }
+```
+
+**The company is in every key.** `orders` has the primary key (`org_id`, `order_id`) and the foreign key (`org_id`, `customer_id`). One `org_id` column serves both, so an order can only point at a customer of its own company. Postgres refuses anything else, whatever the code does. This stops wrong links, not wrong reads: until row-level security arrives in step 6, every query must still filter on `org_id`.
+
+**Other rules the database enforces**
+
+- `NOT NULL` on every column.
+- `CHECK`: quantity above 0, prices not negative, names not blank, `org_id` shaped like a real company ID.
+- `UNIQUE` within a company: customer email, category name, product name, order number, and a product once per order.
+
+## Sample data for my own company
+
+The migrations load the data into the company `demo`. To copy it into mine, I ask Claude to call `who_am_i`, take the `companyId`, and run:
+
+```bash
+npm run db:seed -- --branch step-05-dev --org <companyId>
+```
+
+It copies all or nothing, and leaves a company that already has data alone. The company ID depends on which sign-in database I used: local (`npm run dev`, with `step-05-dev`) or deployed (with `step-05`).
+
+To see the anomalies, and then see them gone:
+
+```bash
+npm run db:explore -- --branch step-05-dev --file db/queries/flat-sales-anomalies.sql
+npm run db:explore -- --branch step-05-dev --file db/queries/normalized-no-anomalies.sql
+```
+
+## The three sales tools
+
+All three only read, and always answer for the company in the caller's token.
+
+| Tool | Input | What it answers |
+| --- | --- | --- |
+| `describe_schema` | none | The five tables with their columns, keys and rules, read live from Postgres, and my company's row counts |
+| `answer_business_question` | one of ten names, optional `from`, `to` and `limit` | Real sales figures |
+| `compare_designs` | one of five names | Where the old sheet and the new tables disagree, and the anomalies behind it |
+
+**The ten questions:** `monthly_revenue`, `top_products`, `slow_products`, `best_customers`, `quiet_customers`, `revenue_by_category`, `revenue_by_city`, `average_order_value`, `largest_orders`, `price_changes`.
+
+**No SQL from the model.** A question name picks a query written in `src/db/`. Dates and the limit are checked by the schema, then passed as parameters. Any other field is refused.
+
+**How a company stays separate.** Tools use `companyQuery()` in `src/db/client.ts`, which always passes the token's company as `$1` and refuses SQL that doesn't contain `org_id = $1`. That catches a forgotten filter, not a badly written one, so `test/sales-tools.test.ts` signs in as three companies and checks every question for each. I confirmed the tests fail when the filter is broken on purpose. Row-level security in step 6 makes Postgres enforce it too.
+
+**Limits.** The data records no currency, so the tools don't name one. In the sheet's totals, `compare_designs` leaves out rows whose cells hold several numbers, and says how many.

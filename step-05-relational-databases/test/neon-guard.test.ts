@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import {
+	assertMigratableBranch,
+	assertRoomForBranch,
+	type Branch,
+	isDeletableTestBranch,
+	NeonApi,
+	newTestBranchName,
+	staleTestBranches,
+} from "../scripts/neon.ts";
+
+// The test setup deletes Neon branches, so this guard must never let it
+// delete production, step-05 or step-05-dev. These tests use a fake Neon API
+// and never touch your real project.
+
+const NOW = new Date("2026-12-22T12:00:00Z");
+const HOURS_AGO = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
+
+function branch(name: string, extra: Partial<Branch> = {}): Branch {
+	return { id: `br-${name}`, name, created_at: HOURS_AGO(5), ...extra };
+}
+
+const PROJECT = [
+	branch("production", { default: true }),
+	branch("step-05"),
+	branch("step-05-dev"),
+	branch("test-run-20261222T060000Z-old123"),
+	branch("test-run-20261222T115500Z-new456", { created_at: HOURS_AGO(0.1) }),
+];
+
+/** A fake Neon API that serves PROJECT and records every DELETE it receives. */
+function fakeNeon(branches: Branch[] = PROJECT) {
+	const deleted: string[] = [];
+	const fetchFn: typeof fetch = async (input, init) => {
+		const path = new URL(String(input)).pathname.replace(/^\/api\/v2\/projects\/proj-test/, "");
+		if (path === "/branches") return Response.json({ branches });
+		const found = branches.find((b) => path === `/branches/${b.id}`);
+		if (!found) return new Response("not found", { status: 404 });
+		if (init?.method === "DELETE") {
+			deleted.push(found.name);
+			return Response.json({ branch: found, operations: [] });
+		}
+		return Response.json({ branch: found });
+	};
+	return { api: new NeonApi("fake-key", "proj-test", fetchFn), deleted };
+}
+
+describe("the Neon branch delete guard", () => {
+	it("accepts only names shaped like test-run-<UTC time>-<random>", () => {
+		expect(isDeletableTestBranch(branch(newTestBranchName(NOW)))).toBe(true);
+		for (const name of [
+			"production",
+			"step-05",
+			"step-05-dev",
+			"main",
+			"test-run-",
+			"test-run-step-05",
+			"test-run-20261222T060000Z",
+			"test-run-20261222T060000Z-ABC123",
+			"my-test-run-20261222T060000Z-abc123",
+			"test-run-20261222T060000Z-abc123-extra",
+		]) {
+			expect(isDeletableTestBranch(branch(name)), name).toBe(false);
+		}
+	});
+
+	it("refuses a default or protected branch even with a test-run name", () => {
+		expect(isDeletableTestBranch(branch("test-run-20261222T060000Z-abc123", { default: true }))).toBe(false);
+		expect(isDeletableTestBranch(branch("test-run-20261222T060000Z-abc123", { protected: true }))).toBe(false);
+	});
+
+	it("never sends a DELETE for production, step-05 or step-05-dev", async () => {
+		const { api, deleted } = fakeNeon();
+		for (const name of ["production", "step-05", "step-05-dev"]) {
+			await expect(api.deleteTestBranch(`br-${name}`)).rejects.toThrow(/Refusing to delete/);
+		}
+		expect(deleted).toEqual([]);
+	});
+
+	it("re-reads the branch before deleting, so a stale ID can't hit a renamed branch", async () => {
+		// The ID once belonged to a test branch, but Neon now says it's step-05.
+		const { api, deleted } = fakeNeon([{ id: "br-was-a-test", name: "step-05", created_at: HOURS_AGO(5) }]);
+		await expect(api.deleteTestBranch("br-was-a-test")).rejects.toThrow(/Refusing to delete Neon branch "step-05"/);
+		expect(deleted).toEqual([]);
+	});
+
+	it("deletes a test-run branch", async () => {
+		const { api, deleted } = fakeNeon();
+		await api.deleteTestBranch("br-test-run-20261222T060000Z-old123");
+		expect(deleted).toEqual(["test-run-20261222T060000Z-old123"]);
+	});
+
+	it("cleans up only stale test-run branches, never a run still in progress", () => {
+		expect(staleTestBranches(PROJECT, NOW).map((b) => b.name)).toEqual(["test-run-20261222T060000Z-old123"]);
+	});
+
+	it("stops with a clear message at the free plan's 10 branches", () => {
+		const ten = Array.from({ length: 10 }, (_, i) => branch(`b${i}`));
+		expect(() => assertRoomForBranch(ten)).toThrow(/already has 10 branches/);
+		expect(() => assertRoomForBranch(ten.slice(1))).not.toThrow();
+	});
+
+	it("never migrates production or the default branch", () => {
+		expect(() => assertMigratableBranch(branch("production"))).toThrow(/Refusing to migrate/);
+		expect(() => assertMigratableBranch(branch("anything", { default: true }))).toThrow(/Refusing to migrate/);
+		expect(() => assertMigratableBranch(branch("step-05-dev"))).not.toThrow();
+	});
+});

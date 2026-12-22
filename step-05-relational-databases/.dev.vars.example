@@ -1,0 +1,9 @@
+# Copy to .dev.vars (git-ignored) for `npm run dev`. Tests don't read it.
+# Generate a secret with:  node -e "console.log(crypto.randomBytes(32).toString('base64url'))"
+# Deployed, the same name is a Worker secret, set with
+# `npx cf workers secrets update BETTER_AUTH_SECRET` in your own terminal.
+BETTER_AUTH_SECRET=replace-with-at-least-32-random-characters
+
+# Don't type this one: `npm run db:reader-password -- --branch step-05-dev`
+# writes it here (read-only stockroom_reader, pooled, on your dev branch).
+DATABASE_URL=written-by-npm-run-db-reader-password

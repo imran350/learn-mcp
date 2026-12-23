@@ -3,7 +3,9 @@ import type { Caller } from "./auth/caller.ts";
 import { registerAnswerBusinessQuestion } from "./tools/answer-business-question.ts";
 import { registerCompareDesigns } from "./tools/compare-designs.ts";
 import { registerDescribeSchema } from "./tools/describe-schema.ts";
+import { registerGetSalesSummary } from "./tools/get-sales-summary.ts";
 import { registerListCompanyMembers } from "./tools/list-company-members.ts";
+import { registerListOrders } from "./tools/list-orders.ts";
 import { registerWhoAmI } from "./tools/who-am-i.ts";
 
 /**
@@ -35,6 +37,8 @@ export function createServer(caller: Caller): McpServer {
 
 	// Sales data in Neon. All read-only, all fixed SQL, all for caller.orgId.
 	registerDescribeSchema(server, caller);
+	registerListOrders(server, caller);
+	registerGetSalesSummary(server, caller);
 	registerAnswerBusinessQuestion(server, caller);
 	registerCompareDesigns(server, caller);
 

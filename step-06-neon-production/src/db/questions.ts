@@ -114,6 +114,46 @@ export interface Answer {
 	lastOrderDate: string | null;
 }
 
+/** get_sales_summary's three groupings, and the question above that answers each. */
+export const GROUPINGS = {
+	month: "monthly_revenue",
+	product: "top_products",
+	customer: "best_customers",
+} as const satisfies Record<string, QuestionName>;
+export type Grouping = keyof typeof GROUPINGS;
+export const GROUPS = Object.keys(GROUPINGS) as [Grouping, ...Grouping[]];
+
+export interface SalesSummary extends Answer {
+	/** Every order and all revenue in the period, not only the rows shown. */
+	totalOrders: number;
+	totalRevenue: number;
+	revenueNotShown: number;
+}
+
+/** One grouping, with the period's overall totals beside it. */
+export async function summarizeSales(
+	db: TenantDb,
+	groupBy: Grouping,
+	options: { from?: string; to?: string; limit: number },
+): Promise<SalesSummary> {
+	const answer = await answerQuestion(db, GROUPINGS[groupBy], options);
+	// No row at all when the period has no sales.
+	const [overall] = await db.companyQuery<{ orders: number; revenue: number }>(QUESTIONS.average_order_value.sql, [
+		options.from ?? null,
+		options.to ?? null,
+		1,
+	]);
+	const totalRevenue = overall?.revenue ?? 0;
+	const shown = answer.rows.reduce((sum, row) => sum + Number(row.revenue), 0);
+	return {
+		...answer,
+		totalOrders: overall?.orders ?? 0,
+		totalRevenue,
+		// To the cent: adding decimals in JavaScript leaves tiny errors behind.
+		revenueNotShown: Math.round((totalRevenue - shown) * 100) / 100,
+	};
+}
+
 export async function answerQuestion(
 	db: TenantDb,
 	question: QuestionName,

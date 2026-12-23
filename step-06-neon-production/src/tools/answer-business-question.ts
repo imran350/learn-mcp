@@ -2,16 +2,17 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Caller } from "../auth/caller.ts";
 import { forTenant } from "../db/client.ts";
-import { type AnswerRow, answerQuestion, QUESTION_NAMES, QUESTIONS } from "../db/questions.ts";
+import { answerQuestion, QUESTION_NAMES, QUESTIONS } from "../db/questions.ts";
 import { toolError, withDbErrors } from "./errors.ts";
+import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
 const inputSchema = z
 	.object({
 		question: z
 			.enum(QUESTION_NAMES)
 			.describe(`Which question to answer. ${QUESTION_NAMES.map((name) => `${name}: ${QUESTIONS[name].meaning}`).join(" ")}`),
-		from: z.iso.date().optional().describe("First day to include, as YYYY-MM-DD. Leave out to start at the first order."),
-		to: z.iso.date().optional().describe("Last day to include, as YYYY-MM-DD. Leave out to run to the latest order."),
+		from: fromInput,
+		to: toInput,
 		limit: z.number().int().min(1).max(50).default(12).describe("The most rows to return."),
 	})
 	.strict();
@@ -25,11 +26,6 @@ const outputSchema = z.object({
 	lastOrderDate: z.string().nullable().describe("The company's latest order date, whatever period was asked for."),
 });
 
-function asTable(rows: AnswerRow[]): string {
-	const columns = Object.keys(rows[0] ?? {});
-	return [columns, ...rows.map((row) => columns.map((c) => String(row[c] ?? "none")))].map((cells) => cells.join(" | ")).join("\n");
-}
-
 /**
  * Answers one of ten named questions. The name picks a query we wrote; dates
  * and the limit are passed as parameters. There is no way to send SQL.
@@ -40,13 +36,14 @@ export function registerAnswerBusinessQuestion(server: McpServer, caller: Caller
 		{
 			title: "Answer a sales question",
 			description:
-				"Get real figures from the user's company's sales: revenue by month, category or city, top and slow products, best and quiet customers, order sizes and price changes. Use this whenever the user asks about their sales, customers, products or orders, and never estimate these numbers yourself. Pick the closest question, and set from and to when the user names a period (for 'last month', work out its first and last day). For a comparison between two periods, call it once for each. If no question fits, tell the user which ones are available instead of guessing. The company is always the one the user signed in to.",
+				"Get real figures from the user's company's sales: revenue by category or city, slow products, quiet customers, order sizes, price changes and more. Use this for a sales question the other tools don't cover, and never estimate these numbers yourself. For totals by month, product or customer prefer get_sales_summary, and to see individual orders use list_orders. Pick the closest question, and set from and to when the user names a period (for 'last month', work out its first and last day). For a comparison between two periods, call it once for each. If no question fits, tell the user which ones are available instead of guessing. The company is always the one the user signed in to.",
 			inputSchema,
 			outputSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async ({ question, from, to, limit }) => {
-			if (from && to && from > to) return toolError(`from (${from}) is after to (${to}). Swap them and call again.`);
+			const problem = periodProblem(from, to);
+			if (problem) return toolError(problem);
 
 			return withDbErrors(
 				caller,

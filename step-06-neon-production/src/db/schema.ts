@@ -56,8 +56,8 @@ const ROW_COUNTS_SQL = `
 	UNION ALL SELECT 'order_items', count(*)::int FROM public.order_items WHERE org_id = $1`;
 
 export async function describeTables(db: TenantDb): Promise<TableDescription[]> {
-	const columns = await db.query<{ table_name: string; name: string; type: string; nullable: boolean }>(COLUMNS_SQL, [TABLE_NAMES]);
-	const constraints = await db.query<{ table_name: string; kind: string; definition: string }>(CONSTRAINTS_SQL, [TABLE_NAMES]);
+	const columns = await db.catalogQuery<{ table_name: string; name: string; type: string; nullable: boolean }>(COLUMNS_SQL, [TABLE_NAMES]);
+	const constraints = await db.catalogQuery<{ table_name: string; kind: string; definition: string }>(CONSTRAINTS_SQL, [TABLE_NAMES]);
 	const counts = await db.companyQuery<{ table_name: string; n: number }>(ROW_COUNTS_SQL);
 
 	return TABLE_NAMES.map((name) => {

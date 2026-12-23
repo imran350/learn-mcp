@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "step-04-auth", "run", "dev"],
       "port": 5173
+    },
+    {
+      "name": "step-06-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "step-06-neon-production", "run", "dev"],
+      "port": 5173
     }
   ]
 }

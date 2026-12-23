@@ -29,7 +29,7 @@ export function registerWhoAmI(server: McpServer, caller: Caller): void {
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async () =>
-			withDbErrors("who_am_i", "Try again in a moment.", async () => {
+			withDbErrors(caller, "who_am_i", "Try again in a moment.", async () => {
 				const { adapter } = await auth.$context;
 				const [user, company] = await Promise.all([
 					adapter.findOne<{ email: string }>({ model: "user", where: [{ field: "id", value: caller.userId }] }),

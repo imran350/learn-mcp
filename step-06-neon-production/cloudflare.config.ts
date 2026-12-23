@@ -34,14 +34,14 @@ export default defineConfig(({ mode }) => ({
 			// `npx cf workers secrets update BETTER_AUTH_SECRET` in your own
 			// terminal; locally it comes from the git-ignored .dev.vars.
 			BETTER_AUTH_SECRET: bindings.secret(),
-			// The business database: Neon Postgres, reached with node-postgres (pg).
-			// A pooled connection string for the read-only stockroom_reader role,
-			// never the owner, so a bug in a tool can't change data. Deployed, it's
-			// set with `npx cf workers secrets update DATABASE_URL` in your own
-			// terminal; locally `npm run db:reader-password` writes it to .dev.vars;
-			// tests get one for a Neon branch made for the test run.
-			// Temporary: a Hyperdrive binding replaces it later in this step.
-			DATABASE_URL: bindings.secret(),
+			// The business database: Neon Postgres, through Hyperdrive, which pools
+			// connections and holds the password of stockroom_connector (never the
+			// owner), so the Worker has no database secret. Query caching is off. Made
+			// with `npm run hyperdrive:create`; an ID isn't a secret.
+			// `npm run dev` skips Hyperdrive and connects straight to step-06-dev, with
+			// the string `npm run db:connector-password` writes to .env. Tests get one
+			// for a Neon branch made for the test run.
+			HYPERDRIVE: bindings.hyperdrive({ id: "67f3f8131d6344d6a4803e32e37b647f" }),
 		},
 	},
 }));

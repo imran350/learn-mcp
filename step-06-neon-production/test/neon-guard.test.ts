@@ -112,6 +112,22 @@ describe("the Neon branch delete guard", () => {
 		expect(() => assertMigratableBranch(branch("step-06-dev"))).not.toThrow();
 	});
 
+	it("asks Neon for the direct host, and refuses the pooler's", async () => {
+		const asked: URL[] = [];
+		const api = (host: string) =>
+			new NeonApi("fake-key", "proj-test", async (input) => {
+				const url = new URL(String(input));
+				if (url.pathname.endsWith("/databases")) return Response.json({ databases: [{ name: "neondb", owner_name: "neondb_owner" }] });
+				asked.push(url);
+				return Response.json({ uri: `postgresql://neondb_owner:fake@${host}/neondb?sslmode=require` });
+			});
+		const direct = new URL(await api("ep-a-1.region.aws.neon.tech").ownerConnectionString("br-1"));
+		expect(direct.hostname).toBe("ep-a-1.region.aws.neon.tech");
+		expect(direct.searchParams.get("sslmode")).toBe("verify-full");
+		expect(asked[0]?.searchParams.get("pooled")).toBe("false");
+		await expect(api("ep-a-1-pooler.region.aws.neon.tech").ownerConnectionString("br-1")).rejects.toThrow(/needs the direct one/);
+	});
+
 	it("never changes an earlier step's branch, which is still being graded", () => {
 		for (const name of ["step-05", "step-05-dev"]) {
 			expect(() => assertMigratableBranch(branch(name)), name).toThrow(/belongs to an earlier step/);

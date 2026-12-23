@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Caller } from "../auth/caller.ts";
-import { withDb } from "../db/client.ts";
+import { forTenant } from "../db/client.ts";
 import { type AnswerRow, answerQuestion, QUESTION_NAMES, QUESTIONS } from "../db/questions.ts";
 import { toolError, withDbErrors } from "./errors.ts";
 
@@ -49,10 +49,11 @@ export function registerAnswerBusinessQuestion(server: McpServer, caller: Caller
 			if (from && to && from > to) return toolError(`from (${from}) is after to (${to}). Swap them and call again.`);
 
 			return withDbErrors(
+				caller,
 				"answer_business_question",
 				"Nothing was changed. Try once more, then tell the user the sales database is unavailable.",
 				async () => {
-					const answer = await withDb(caller, (db) => answerQuestion(db, question, { from, to, limit }));
+					const answer = await forTenant(caller, (db) => answerQuestion(db, question, { from, to, limit }));
 					const { meaning } = QUESTIONS[question];
 
 					let text: string;

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { Client } from "pg";
 import { beforeAll, describe, expect, it } from "vitest";
 import { seedCompany } from "../db/seed.ts";
-import { withDb } from "../src/db/client.ts";
+import { forTenant } from "../src/db/client.ts";
 import { COMPARISON_NAMES } from "../src/db/designs.ts";
 import { QUESTION_NAMES } from "../src/db/questions.ts";
 import { callMcp, callTool, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
@@ -138,7 +138,7 @@ describe("one company never sees another's rows", () => {
 	});
 
 	it("because a company query without the filter is refused before it runs", SLOW, async () => {
-		await withDb({ orgId: b.orgId }, async (db) => {
+		await forTenant({ orgId: b.orgId }, async (db) => {
 			await expect(db.companyQuery("SELECT name FROM public.customers")).rejects.toThrow(/must filter on org_id = \$1/);
 			await expect(db.companyQuery("SELECT name FROM public.customers WHERE org_id = $12")).rejects.toThrow(/must filter/);
 		});

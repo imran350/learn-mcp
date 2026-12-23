@@ -46,7 +46,7 @@ export function registerListCompanyMembers(server: McpServer, caller: Caller): v
 				);
 			}
 
-			return withDbErrors("list_company_members", "Try again in a moment.", async () => {
+			return withDbErrors(caller, "list_company_members", "Try again in a moment.", async () => {
 				const { adapter } = await auth.$context;
 				const memberships = await adapter.findMany<{ userId: string; role: string; createdAt: Date | string }>({
 					model: "member",

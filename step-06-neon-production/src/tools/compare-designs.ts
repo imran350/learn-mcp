@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Caller } from "../auth/caller.ts";
-import { withDb } from "../db/client.ts";
+import { forTenant } from "../db/client.ts";
 import { ANOMALY_KINDS, type AnomalyKind, COMPARISON_NAMES, compareDesigns } from "../db/designs.ts";
 import { withDbErrors } from "./errors.ts";
 
@@ -60,8 +60,8 @@ export function registerCompareDesigns(server: McpServer, caller: Caller): void 
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async ({ question }) =>
-			withDbErrors("compare_designs", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
-				const { rows, anomalies, totals } = await withDb(caller, (db) => compareDesigns(db, question));
+			withDbErrors(caller, "compare_designs", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
+				const { rows, anomalies, totals } = await forTenant(caller, (db) => compareDesigns(db, question));
 				const different = rows.filter((r) => r.difference !== 0 || r.flat === null || r.normalized === null);
 				const output = {
 					question,

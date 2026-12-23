@@ -4,7 +4,7 @@ import { Client } from "pg";
 import { describe, expect, it } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
-import { withDb } from "../src/db/client.ts";
+import { forTenant } from "../src/db/client.ts";
 
 // These run against this test run's own Neon branch (test/global-setup.ts),
 // already migrated, so they exercise real Postgres, not a mock.
@@ -26,36 +26,142 @@ async function asOwner<T>(run: (client: Client) => Promise<T>): Promise<T> {
 	}
 }
 
+/** The company the current transaction is set to; null or "" means none. */
+const COMPANY = "SELECT current_setting('app.tenant_id', true) AS company";
+
 describe("the Worker's database connection", () => {
-	it("connects as the read-only stockroom_reader, scoped to the caller's company", SLOW, async () => {
-		const seen = await withDb({ orgId: "org-a" }, async (db) => {
-			const [row] = await db.query<{ who: string }>("SELECT current_user AS who", []);
-			return { who: row?.who, orgId: db.orgId };
+	it("connects as stockroom_connector, set to the caller's company", SLOW, async () => {
+		const seen = await forTenant({ orgId: "org-a" }, async (db) => {
+			const [row] = await db.catalogQuery<{ who: string; company: string }>(
+				"SELECT current_user AS who, current_setting('app.tenant_id', true) AS company",
+			);
+			return { ...row, orgId: db.orgId };
 		});
-		expect(seen).toEqual({ who: "stockroom_reader", orgId: "org-a" });
+		expect(seen).toEqual({ who: "stockroom_connector", company: "org-a", orgId: "org-a" });
 	});
 
-	it("can read tables but not write or create them", SLOW, async () => {
-		await withDb({ orgId: "org-a" }, async (db) => {
-			const rows = await db.query("SELECT name FROM public.schema_migrations", []);
-			expect(rows.length).toBeGreaterThan(0);
-			await expect(db.query("INSERT INTO public.schema_migrations (name, checksum) VALUES ($1, $2)", ["x", "y"])).rejects.toThrow(
-				/permission denied/,
-			);
-			await expect(db.query("CREATE TABLE public.sneaky (id int)", [])).rejects.toThrow(/permission denied/);
+	it("keeps each call's company to its own transaction, even with many calls at once", SLOW, async () => {
+		const companies = Array.from({ length: 20 }, (_, i) => `org-${i}`);
+		const seen = await Promise.all(
+			companies.map((orgId) =>
+				forTenant({ orgId }, async (db) => {
+					await db.catalogQuery("SELECT pg_sleep(0.05)");
+					return (await db.catalogQuery<{ company: string }>(COMPANY))[0]?.company;
+				}),
+			),
+		);
+		expect(seen).toEqual(companies);
+	});
+
+	it("leaves no company set once a transaction ends", SLOW, async () => {
+		// One connection, used directly, so the check is on the very same session.
+		await asOwner(async (client) => {
+			await client.query("BEGIN");
+			await client.query("SELECT set_config('app.tenant_id', $1, true)", ["org-a"]);
+			expect((await client.query(COMPANY)).rows[0]?.company).toBe("org-a");
+			await client.query("COMMIT");
+			// Postgres leaves "" (not null) behind after a transaction-only setting.
+			expect((await client.query(COMPANY)).rows[0]?.company || null).toBeNull();
 		});
+	});
+
+	it("refuses writes in a read call, and undoes a write call that fails", SLOW, async () => {
+		const addOrder = `INSERT INTO public.orders (org_id, customer_id, order_no, order_date)
+			SELECT org_id, customer_id, 'ROLLBACK-1', '2026-01-01' FROM public.customers WHERE org_id = $1 LIMIT 1 RETURNING order_no`;
+		await expect(forTenant({ orgId: "demo" }, (db) => db.companyQuery(addOrder))).rejects.toThrow(/read-only transaction/);
+
+		const failing = forTenant(
+			{ orgId: "demo" },
+			async (db) => {
+				expect(await db.companyQuery(addOrder)).toEqual([{ order_no: "ROLLBACK-1" }]);
+				throw new Error("stop here");
+			},
+			{ write: true },
+		);
+		await expect(failing).rejects.toThrow("stop here");
+		const left = await forTenant({ orgId: "demo" }, (db) =>
+			db.companyQuery("SELECT 1 FROM public.orders WHERE org_id = $1 AND order_no = 'ROLLBACK-1'"),
+		);
+		expect(left).toEqual([]);
+	});
+
+	it("stops a query that runs too long", SLOW, async () => {
+		await expect(forTenant({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT pg_sleep(8)"))).rejects.toMatchObject({ code: "57014" });
+	});
+});
+
+describe("the connector role's rights", () => {
+	it("can't skip row-level security, or manage roles and databases", SLOW, async () => {
+		const { rows } = await asOwner((client) =>
+			client.query(
+				`SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication,
+				        EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid) AS in_another_role
+				   FROM pg_roles r WHERE rolname = 'stockroom_connector'`,
+			),
+		);
+		expect(rows).toEqual([
+			{ rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, in_another_role: false },
+		]);
+	});
+
+	// Read from Postgres for every table there is, so a grant added by mistake
+	// on any table, now or later, fails here.
+	it("has exactly the table rights the tools need", SLOW, async () => {
+		const { rows } = await asOwner((client) =>
+			client.query(
+				`SELECT n.nspname || '.' || c.relname AS name, string_agg(p.privilege, ' ' ORDER BY p.privilege) AS rights
+				   FROM pg_class c
+				   JOIN pg_namespace n ON n.oid = c.relnamespace
+				  CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p (privilege)
+				  WHERE n.nspname IN ('public', 'staging') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+				    AND has_table_privilege('stockroom_connector', c.oid, p.privilege)
+				  GROUP BY 1 ORDER BY 1`,
+			),
+		);
+		expect(rows).toEqual([
+			{ name: "public.categories", rights: "SELECT" },
+			{ name: "public.customers", rights: "SELECT" },
+			{ name: "public.order_items", rights: "INSERT SELECT" },
+			{ name: "public.orders", rights: "INSERT SELECT" },
+			{ name: "public.products", rights: "SELECT" },
+			{ name: "staging.flat_sales", rights: "SELECT" },
+		]);
+	});
+
+	// Each in its own transaction: after one refusal Postgres ends the transaction.
+	it.each([
+		["create a table", "CREATE TABLE public.sneaky (id int)"],
+		["change a table", "ALTER TABLE public.orders ADD COLUMN sneaky int"],
+		["drop a table", "DROP TABLE public.orders"],
+		["edit a price", "UPDATE public.products SET list_price = 0"],
+		["delete orders", "DELETE FROM public.orders"],
+		["empty a table", "TRUNCATE public.order_items"],
+		["add a customer", "INSERT INTO public.customers (org_id, name, email, city) VALUES ('org-a', 'A', 'a@b.example', 'C')"],
+		["read the migration list", "SELECT * FROM public.schema_migrations"],
+	])("can't %s", SLOW, async (_what, sql) => {
+		await expect(forTenant({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/permission denied|must be owner/);
+	});
+
+	it("replaces stockroom_reader, which can no longer log in or read", SLOW, async () => {
+		const { rows } = await asOwner((client) =>
+			client.query(
+				`SELECT rolcanlogin, has_table_privilege(oid, 'public.orders', 'SELECT') AS orders,
+				        has_table_privilege(oid, 'staging.flat_sales', 'SELECT') AS sheet
+				   FROM pg_roles WHERE rolname = 'stockroom_reader'`,
+			),
+		);
+		expect(rows).toEqual([{ rolcanlogin: false, orders: false, sheet: false }]);
 	});
 });
 
 describe("the flat spreadsheet table (0002)", () => {
-	it("holds the same 245 demo rows on every branch, readable by stockroom_reader", SLOW, async () => {
-		const stats = await withDb({ orgId: "demo" }, async (db) => {
-			const [row] = await db.query<{ total: string; multi: string; orgs: string }>(
+	it("holds the same 245 demo rows on every branch, readable by the Worker", SLOW, async () => {
+		const stats = await forTenant({ orgId: "demo" }, async (db) => {
+			const [row] = await db.companyQuery<{ total: string; multi: string; orgs: string }>(
 				`SELECT count(*) AS total,
 				        count(*) FILTER (WHERE product_name LIKE '%;%') AS multi,
 				        count(DISTINCT org_id) AS orgs
 				   FROM staging.flat_sales WHERE org_id = $1`,
-				[db.orgId],
 			);
 			return row;
 		});
@@ -64,8 +170,8 @@ describe("the flat spreadsheet table (0002)", () => {
 	});
 
 	it("contains the anomalies the normalization steps fix", SLOW, async () => {
-		const conflicts = await withDb({ orgId: "demo" }, (db) =>
-			db.query<{ name: string; values: string }>(
+		const conflicts = await forTenant({ orgId: "demo" }, (db) =>
+			db.companyQuery<{ name: string; values: string }>(
 				`SELECT customer_name AS name, string_agg(DISTINCT customer_city, ' / ') AS values
 				   FROM staging.flat_sales WHERE org_id = $1
 				  GROUP BY customer_name HAVING count(DISTINCT customer_city) > 1
@@ -73,7 +179,6 @@ describe("the flat spreadsheet table (0002)", () => {
 				 SELECT product_name, string_agg(DISTINCT product_category, ' / ')
 				   FROM staging.flat_sales WHERE org_id = $1 AND product_name NOT LIKE '%;%'
 				  GROUP BY product_name HAVING count(DISTINCT product_category) > 1`,
-				[db.orgId],
 			),
 		);
 		expect(conflicts).toEqual([
@@ -83,19 +188,10 @@ describe("the flat spreadsheet table (0002)", () => {
 	});
 
 	it("returns dates as the calendar day, not a shifted JS Date", SLOW, async () => {
-		const [first] = await withDb({ orgId: "demo" }, (db) =>
-			db.query<{ order_date: unknown }>("SELECT order_date FROM staging.flat_sales WHERE org_id = $1 AND row_no = 1", [db.orgId]),
+		const [first] = await forTenant({ orgId: "demo" }, (db) =>
+			db.companyQuery<{ order_date: unknown }>("SELECT order_date FROM staging.flat_sales WHERE org_id = $1 AND row_no = 1"),
 		);
 		expect(first?.order_date).toBe("2026-01-02");
-	});
-
-	it("can't be changed by stockroom_reader", SLOW, async () => {
-		await withDb({ orgId: "demo" }, async (db) => {
-			await expect(db.query("UPDATE staging.flat_sales SET customer_city = 'x' WHERE org_id = $1", [db.orgId])).rejects.toThrow(
-				/permission denied/,
-			);
-			await expect(db.query("DELETE FROM staging.flat_sales WHERE org_id = $1", [db.orgId])).rejects.toThrow(/permission denied/);
-		});
 	});
 });
 
@@ -113,8 +209,8 @@ function rolledBack<T>(run: (client: Client) => Promise<T>): Promise<T> {
 
 describe("the normalized tables (0003 to 0005)", () => {
 	it("keep every sale: 251 lines, 125 orders, the same revenue as the sheet", SLOW, async () => {
-		const [totals] = await withDb({ orgId: "demo" }, (db) =>
-			db.query(
+		const [totals] = await forTenant({ orgId: "demo" }, (db) =>
+			db.companyQuery(
 				`SELECT count(*)::int AS lines, count(DISTINCT order_id)::int AS orders,
 				        sum(quantity * unit_price) =
 				          -- Summed from the raw text cells, without using 1NF.
@@ -122,24 +218,23 @@ describe("the normalized tables (0003 to 0005)", () => {
 				                  ROWS FROM (string_to_table(f.quantity, $2), string_to_table(f.unit_price, $2)) AS c (q, u)
 				            WHERE f.org_id = $1) AS same_revenue
 				   FROM public.order_items WHERE org_id = $1`,
-				[db.orgId, "; "],
+				["; "],
 			),
 		);
 		expect(totals).toEqual({ lines: 251, orders: 125, same_revenue: true });
 	});
 
-	it("settle the two contradictions, and are readable by stockroom_reader", SLOW, async () => {
-		await withDb({ orgId: "demo" }, async (db) => {
-			expect(await db.query("SELECT city FROM public.customers WHERE org_id = $1 AND name = $2", [db.orgId, "Al-Noor Traders"])).toEqual([
+	it("settle the two contradictions, and are readable by the Worker", SLOW, async () => {
+		await forTenant({ orgId: "demo" }, async (db) => {
+			expect(await db.companyQuery("SELECT city FROM public.customers WHERE org_id = $1 AND name = $2", ["Al-Noor Traders"])).toEqual([
 				{ city: "Islamabad" },
 			]);
-			expect((await db.query("SELECT name FROM public.categories WHERE org_id = $1 ORDER BY name", [db.orgId])).map((r) => r.name)).toEqual([
+			expect((await db.companyQuery("SELECT name FROM public.categories WHERE org_id = $1 ORDER BY name")).map((r) => r.name)).toEqual([
 				"Cleaning",
 				"Office",
 				"Packaging",
 				"Storage",
 			]);
-			await expect(db.query("UPDATE public.customers SET city = $2 WHERE org_id = $1", [db.orgId, "x"])).rejects.toThrow(/permission denied/);
 		});
 	});
 

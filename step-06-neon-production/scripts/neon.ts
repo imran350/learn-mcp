@@ -194,11 +194,18 @@ export class NeonApi {
 		return { database: first.name, owner: first.owner_name };
 	}
 
-	/** The owner's direct (not pooled) connection string. Holds a password: never log it. */
+	/**
+	 * The owner's direct (not pooled) connection string. Holds a password: never log it.
+	 *
+	 * Migrations need a direct connection, because their lock belongs to one
+	 * session, and so does Hyperdrive, which does its own pooling. Neon's API
+	 * gives the pooler's host unless it is told not to.
+	 */
 	async ownerConnectionString(branchId: string): Promise<string> {
 		const { database, owner } = await this.ownerDatabase(branchId);
-		const query = new URLSearchParams({ branch_id: branchId, database_name: database, role_name: owner });
+		const query = new URLSearchParams({ branch_id: branchId, database_name: database, role_name: owner, pooled: "false" });
 		const url = new URL((await this.request<{ uri: string }>("GET", `/connection_uri?${query}`)).uri);
+		if (url.hostname.split(".")[0]?.endsWith("-pooler")) throw new Error("Neon returned its pooler's host, but this needs the direct one.");
 		// Neon gives sslmode=require. pg 8 already treats that as verify-full
 		// (check the certificate and host name), but pg 9 will weaken it, so say
 		// verify-full outright. The reader's URL is built from this one.

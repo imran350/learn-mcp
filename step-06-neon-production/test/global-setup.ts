@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import type { TestProject } from "vitest/node";
-import { migrateBranch, neonFromEnv, resetReaderPassword } from "../scripts/db-node.ts";
+import { connectorUrl, migrateBranch, neonFromEnv, resetConnectorPassword } from "../scripts/db-node.ts";
 import { assertRoomForBranch, newTestBranchName, staleTestBranches, TEST_PARENT_BRANCH } from "../scripts/neon.ts";
 
 /**
@@ -14,8 +14,8 @@ import { assertRoomForBranch, newTestBranchName, staleTestBranches, TEST_PARENT_
  * 3. make test-run-<time>-<random> from the empty production branch, set to
  *    expire on its own in two hours in case cleanup never runs;
  * 4. apply every migration to it from scratch, so a broken migration fails;
- * 5. give stockroom_reader a password on it, and hand the Worker under test
- *    that read-only, pooled URL as DATABASE_URL (vitest.config.ts);
+ * 5. give stockroom_connector a password on it, and hand the Worker under test
+ *    that URL behind its HYPERDRIVE binding (vitest.config.ts);
  * 6. after the last test, delete the branch, again through the guard.
  *
  * production itself is only ever read (as the parent), never migrated.
@@ -23,8 +23,8 @@ import { assertRoomForBranch, newTestBranchName, staleTestBranches, TEST_PARENT_
 
 declare module "vitest" {
 	export interface ProvidedContext {
-		/** stockroom_reader's pooled URL on this run's branch: the Worker's DATABASE_URL. */
-		databaseUrl: string;
+		/** stockroom_connector's pooled URL on this run's branch, for the HYPERDRIVE binding. */
+		connectorUrl: string;
 		/** The owner's direct URL on this run's branch, for the runner tests only. */
 		ownerDatabaseUrl: string;
 	}
@@ -58,7 +58,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
 		const ownerUrl = await api.ownerConnectionString(branch.id);
 		await migrateBranch(ownerUrl, () => {});
 		project.provide("ownerDatabaseUrl", ownerUrl);
-		project.provide("databaseUrl", await resetReaderPassword(ownerUrl));
+		project.provide("connectorUrl", connectorUrl(ownerUrl, await resetConnectorPassword(ownerUrl), "pooled"));
 	} catch (error) {
 		await api.deleteTestBranch(branch.id);
 		throw error;

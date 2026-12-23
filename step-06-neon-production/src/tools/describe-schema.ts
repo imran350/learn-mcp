@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Caller } from "../auth/caller.ts";
-import { withDb } from "../db/client.ts";
+import { forTenant } from "../db/client.ts";
 import { describeTables, TABLES, type TableName } from "../db/schema.ts";
 import { withDbErrors } from "./errors.ts";
 
@@ -39,8 +39,8 @@ export function registerDescribeSchema(server: McpServer, caller: Caller): void 
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async () =>
-			withDbErrors("describe_schema", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
-				const tables = await withDb(caller, describeTables);
+			withDbErrors(caller, "describe_schema", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
+				const tables = await forTenant(caller, describeTables);
 				const text = tables
 					.map((t) =>
 						[

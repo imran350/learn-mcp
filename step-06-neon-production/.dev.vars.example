@@ -4,6 +4,5 @@
 # `npx cf workers secrets update BETTER_AUTH_SECRET` in your own terminal.
 BETTER_AUTH_SECRET=replace-with-at-least-32-random-characters
 
-# Don't type this one: `npm run db:reader-password -- --branch step-06-dev`
-# writes it here (read-only stockroom_reader, pooled, on your dev branch).
-DATABASE_URL=written-by-npm-run-db-reader-password
+# The database isn't here: `npm run db:connector-password -- --branch step-06-dev`
+# writes your dev branch's connection string to .env (git-ignored).

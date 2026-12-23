@@ -1,10 +1,25 @@
+https://learn-mcp-step-05.imran350.workers.dev/mcp
+
 # Step 05 notes
 
-- 2026-12-22: `0002_staging_flat_sales.sql` was corrected before its first commit (the bubble-wrap category conflict it describes was missing from the data), so the dev branch `step-05-dev` was reset (staging schema dropped, its `schema_migrations` row removed) and the corrected file re-applied.
+## Deploy
+
+- **Database:** migrations 0001 to 0005 are applied to the Neon branch `step-05`, which the live server uses. Local development uses `step-05-dev`.
+- **Secrets:** `npm run deploy:secrets` wrote `BETTER_AUTH_SECRET` and `DATABASE_URL` to a file in my temp folder, outside the repo, without printing them. I passed it to `npx cf deploy` with `--secrets-file`, then deleted it.
+- **Live checks:** `/mcp` answers 401 without a token, and the protected-resource metadata is published with the scope `sales`.
+
+## Client checks
+
+- **Claude (claude.ai):** all five prompts ran through the Stockroom step 05 tools. The totals matched: 125 orders, 2,902,350 in revenue, and Al-Noor Traders on 24 Islamabad rows and 6 Rawalpindi rows. `claude.png` shows the schema explained through `describe_schema`, `claude-2.png` shows the best customers for November 2026 (Al-Noor Traders first with 107,360), and `claude-cities.png` shows the two-cities comparison.
+- **ChatGPT:** I ran the schema prompt, the best-customers prompt and the two-cities prompt with @Stockroom step 05, shown in `chatgpt.png`, `chatgpt-2.png` and `chatgpt-cities.png`. The figures were the same as in Claude. The two-cities answer also drew small example tables (customer ID 101, orders SO-001 to SO-004). Those are illustrations, not our data.
+- **My company's data:** I seeded my company with `npm run db:seed`, using the `companyId` from `who_am_i`'s structured result.
+- **Not tested live:** a second company. Isolation between companies is shown by the leak tests in `test/sales-tools.test.ts`.
+
+The sample data is generated, and includes orders dated up to 25 December 2026.
 
 ## From one flat table to 3NF
 
-The sheet, `staging.flat_sales` (0002), has 245 rows, one per order line, with the customer and product details repeated on each. Each normal form is one migration. The 1NF and 2NF tables stay in `staging` so every stage can be queried; the final tables are in `public`.
+The sheet, `staging.flat_sales` (0002), has 245 rows, one per order line, with the customer and product details repeated on each. I corrected 0002 before its first commit, because a category conflict it describes was missing from the data, and reset `step-05-dev` to apply the corrected file. Each normal form is one migration. The 1NF and 2NF tables stay in `staging` so every stage can be queried; the final tables are in `public`.
 
 In every table the company, `org_id`, is part of the key. It is left out of the rules below to keep them readable.
 
@@ -49,7 +64,7 @@ In every table the company, `org_id`, is part of the key. It is left out of the 
 
 **Categories are a design choice, not a 3NF repair.** A product's category depends only on the product, so `products_2nf` was already fine. With a `categories` table, a product must point at a category that exists, so "Packing" can't come back as a typo.
 
-**Nothing was lost.** 0005 compares its lines and revenue with 1NF and rolls back if they differ. Every stage has 251 lines, 125 orders and PKR 2,902,350.
+**Nothing was lost.** 0005 compares its lines and revenue with 1NF and rolls back if they differ. Lines, orders and revenue are the same at every stage.
 
 ### The copy kept on purpose: `order_items.unit_price`
 
@@ -102,7 +117,7 @@ erDiagram
     }
 ```
 
-**The company is in every key.** `orders` has the primary key (`org_id`, `order_id`) and the foreign key (`org_id`, `customer_id`). One `org_id` column serves both, so an order can only point at a customer of its own company. Postgres refuses anything else, whatever the code does. This stops wrong links, not wrong reads: until row-level security arrives in step 6, every query must still filter on `org_id`.
+**The company is in every key.** `orders` has the primary key (`org_id`, `order_id`) and the foreign key (`org_id`, `customer_id`). One `org_id` column serves both, so an order can only point at a customer of its own company. Postgres refuses anything else, whatever the code does. This stops wrong links, not wrong reads: those are covered under the tools below.
 
 **Other rules the database enforces**
 
@@ -110,17 +125,7 @@ erDiagram
 - `CHECK`: quantity above 0, prices not negative, names not blank, `org_id` shaped like a real company ID.
 - `UNIQUE` within a company: customer email, category name, product name, order number, and a product once per order.
 
-## Sample data for my own company
-
-The migrations load the data into the company `demo`. To copy it into mine, I ask Claude to call `who_am_i`, take the `companyId`, and run:
-
-```bash
-npm run db:seed -- --branch step-05-dev --org <companyId>
-```
-
-It copies all or nothing, and leaves a company that already has data alone. The company ID depends on which sign-in database I used: local (`npm run dev`, with `step-05-dev`) or deployed (with `step-05`).
-
-To see the anomalies, and then see them gone:
+To see the anomalies, and then see them gone, run these. Both roll back every change:
 
 ```bash
 npm run db:explore -- --branch step-05-dev --file db/queries/flat-sales-anomalies.sql
@@ -141,6 +146,12 @@ All three only read, and always answer for the company in the caller's token.
 
 **No SQL from the model.** A question name picks a query written in `src/db/`. Dates and the limit are checked by the schema, then passed as parameters. Any other field is refused.
 
-**How a company stays separate.** Tools use `companyQuery()` in `src/db/client.ts`, which always passes the token's company as `$1` and refuses SQL that doesn't contain `org_id = $1`. That catches a forgotten filter, not a badly written one, so `test/sales-tools.test.ts` signs in as three companies and checks every question for each. I confirmed the tests fail when the filter is broken on purpose. Row-level security in step 6 makes Postgres enforce it too.
+**How a company stays separate.** Tools use `companyQuery()` in `src/db/client.ts`, which always passes the token's company as `$1` and refuses SQL that doesn't contain `org_id = $1`. That catches a forgotten filter, not a badly written one, so the leak tests sign in as three companies and check every question for each. They fail when the filter is broken on purpose. Row-level security, in step 6, will make Postgres enforce it too.
 
 **Limits.** The data records no currency, so the tools don't name one. In the sheet's totals, `compare_designs` leaves out rows whose cells hold several numbers, and says how many.
+
+## Reflection
+
+- What I learned: A relational schema in Neon, read through tools, lets the model answer sales questions from real rows instead of guessing. describe_schema shows the model the tables first.
+- What was hard: Verifying the answers. I matched Claude and ChatGPT figures against the database — 125 orders, revenue 2,902,350, November ranking — and learned ChatGPT's small example tables were illustrations, not our data.
+- What I will learn next: Production data tools on Neon — Hyperdrive, transactions, and row-level security so the database itself enforces company isolation. 

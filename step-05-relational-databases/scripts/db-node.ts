@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
@@ -75,6 +76,37 @@ export function readerUrl(ownerUrl: string, password: string): string {
 	const [endpoint, ...rest] = url.hostname.split(".");
 	if (endpoint && !endpoint.endsWith("-pooler")) url.hostname = [`${endpoint}-pooler`, ...rest].join(".");
 	return url.toString();
+}
+
+/**
+ * Makes both secrets the deployed Worker needs and writes them to `file`,
+ * without printing either. Used only by `npm run deploy:secrets`.
+ *
+ * The file holds JSON, whatever its name. `cf deploy --secrets-file` reads
+ * JSON exactly as written, but in a .env file it lets environment variables
+ * in the terminal override the values.
+ */
+export async function writeDeploySecrets(ownerUrl: string, file: string): Promise<void> {
+	// Checked before the password changes, so a refused run changes nothing.
+	if (existsSync(file)) throw new Error(`${file} already exists. Deploy with it, or delete it, then run this again.`);
+
+	const databaseUrl = await resetReaderPassword(ownerUrl);
+	if (new URL(databaseUrl).searchParams.get("sslmode") !== "verify-full") throw new Error("The connection string must use sslmode=verify-full.");
+
+	// Prove the new connection string works before anyone deploys it.
+	const client = await connect(databaseUrl);
+	try {
+		const { rows } = await client.query("SELECT current_user AS who");
+		if (rows[0]?.who !== "stockroom_reader") throw new Error("The new connection string didn't sign in as stockroom_reader.");
+	} finally {
+		await client.end();
+	}
+
+	// 32 random bytes: 43 characters.
+	const authSecret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+	const secrets = { BETTER_AUTH_SECRET: authSecret, DATABASE_URL: databaseUrl };
+	// "wx" refuses to overwrite; 0o600 is owner-only where the system supports it.
+	await writeFile(file, `${JSON.stringify(secrets, null, 2)}\n`, { flag: "wx", mode: 0o600 });
 }
 
 /** The --branch argument, looked up in Neon and checked: never production. */

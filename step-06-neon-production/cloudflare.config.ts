@@ -1,0 +1,47 @@
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+// The Worker's public origin when deployed.
+const DEPLOYED_URL = "https://learn-mcp-step-06.imran350.workers.dev";
+// The local dev server (`npm run dev`, Vite's default port).
+const LOCAL_URL = "http://localhost:5173";
+
+// The config is a function of the mode: Vite runs `npm run dev` in
+// "development", Vitest uses "test", and a deploy builds in "production".
+export default defineConfig(({ mode }) => ({
+	worker: {
+		name: "learn-mcp-step-06",
+		// The day this step was created, in UTC (a local date ahead of UTC is
+		// rejected). Node.js compatibility is on by default from 2026-08-04, so
+		// no nodejs_compat flag is needed. This step was created on 2026-12-23,
+		// but the pinned Workers runtime supports dates only up to 2026-12-22.
+		compatibilityDate: "2026-12-22",
+		entrypoint,
+		env: {
+			// Better Auth's database: users, sessions, OAuth clients and tokens,
+			// companies and members. Auth data only; business data lives in Neon.
+			// `npx cf d1 create --name learn-mcp-step-06-auth`, step 06's own sign-in
+			// database, so step 05's users and tokens are untouched. An ID isn't a secret.
+			// Migrations live in ./migrations and are applied by ID with
+			// `npx cf d1 migrations apply <id> --local` first, then without --local
+			// (cf writes to the remote database by default).
+			AUTH_DB: bindings.d1({ id: "900b4ee2-855c-43a1-a944-62f699707530" }),
+			// The Worker's public origin: Better Auth's issuer, and the base of the
+			// /mcp resource URL that tokens are audience-bound to. Not a secret.
+			// Local runs use localhost, so local tokens are made for the local /mcp.
+			BETTER_AUTH_URL: bindings.text(mode === "development" || mode === "test" ? LOCAL_URL : DEPLOYED_URL),
+			// Signs cookies and the signed OAuth query. Set with
+			// `npx cf workers secrets update BETTER_AUTH_SECRET` in your own
+			// terminal; locally it comes from the git-ignored .dev.vars.
+			BETTER_AUTH_SECRET: bindings.secret(),
+			// The business database: Neon Postgres, reached with node-postgres (pg).
+			// A pooled connection string for the read-only stockroom_reader role,
+			// never the owner, so a bug in a tool can't change data. Deployed, it's
+			// set with `npx cf workers secrets update DATABASE_URL` in your own
+			// terminal; locally `npm run db:reader-password` writes it to .dev.vars;
+			// tests get one for a Neon branch made for the test run.
+			// Temporary: a Hyperdrive binding replaces it later in this step.
+			DATABASE_URL: bindings.secret(),
+		},
+	},
+}));

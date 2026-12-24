@@ -1,6 +1,28 @@
-Live `/mcp` URL: not deployed yet (this becomes the first line after the deploy)
-
+https://learn-mcp-step-06.imran350.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 3.5 · at home 0 · total 3.5
 # Step 06 notes
+
+## Deploy
+
+- **Database:** migrations 0007 to 0009 were applied to the Neon branch `step-06`, which the live server uses, on 24 December 2026. Local development uses `step-06-dev`.
+- **Secrets:** this was the Worker's first deploy, with `BETTER_AUTH_SECRET` as its only secret. It reaches the database only through the Hyperdrive binding, so it holds no connection string. I deleted the secrets file after the deploy.
+- **Live checks:** `/mcp` answers 401 without a token, and the protected-resource metadata lists the scope `sales`.
+
+## Client checks
+
+- **Claude:** paged through the 125 orders, 20 at a time, and summarized the sales. It then created SO-2026-0126 for Al-Noor Traders, worth 45,050. Repeating the call with the same `requestId` returned the same order, and the count stayed at 126.
+- **ChatGPT:** listed the 126 orders by page (page 1 of 7) and created SO-2026-0127 for Clifton Corner Store, worth 4,950. Its table shortened the order numbers and some customer names. That is only its display, not our data.
+- **Not tested live:** a second company. Isolation between companies is shown by the data matrix and the query check below.
+
+| Screenshot | Shows |
+| --- | --- |
+| `claude.png` | Paging through orders in Claude |
+| `claude-2.png` | Creating an order in Claude |
+| `claude-3.png` | Repeating the request in Claude: the same order, no duplicate |
+| `chatgpt.png` | Paging through orders in ChatGPT |
+| `chatgpt-2.png` | Creating an order in ChatGPT |
+| `hyperdrive.png` | 56 queries through Hyperdrive on 24 December 2026 |
 
 ## Decisions
 
@@ -12,7 +34,7 @@ Live `/mcp` URL: not deployed yet (this becomes the first line after the deploy)
 
 Migration 0009 puts the same policy on all ten tables that have an `org_id`: five in `public`, five in `staging`. It is enabled and forced, applies to every role, and compares `org_id` with `app.tenant_id` for both reading (`USING`) and writing (`WITH CHECK`). `forTenant()` sets that value for one transaction, from the verified token. With no company set, a query sees nothing and can write nothing.
 
-**The owner role still skips the policies.** `FORCE` is meant to apply them to a table's owner too, but Neon gives `neondb_owner` `BYPASSRLS`, which wins. So the real protection is that the Worker never connects as the owner. The seed and migration scripts set the company anyway, so they also work for an owner without `BYPASSRLS`. A test runs the seed as a role that must obey the policies.
+**Scripts.** The owner skips the policies (decision 3), but the seed and migration scripts set the company anyway, so they also work for an owner without `BYPASSRLS`. A test runs the seed as a role that must obey the policies.
 
 ## Planted bugs
 
@@ -47,4 +69,10 @@ Each bug was planted alone on 24 December 2026, tested on its own temporary Neon
 ## What the checks don't cover
 
 - Response times aren't compared, so a tiny difference in speed could in theory hint that something exists.
-- Hyperdrive isn't used locally or in tests. Its pooling and disabled cache still have to be checked on the deployed server.
+- Local runs and tests don't use Hyperdrive. `hyperdrive.png` shows that the live server does, and its config has query caching off, but no test checks its pooling with two companies at once.
+
+## Reflection
+
+- What I learned: Production data tools need more than queries — pagination, transactions and repeat-request protection. A repeated create must not make a duplicate order.
+- What was hard: The order counts 125, 126 and 127 confused me. Checking Neon directly showed each new order exists once, so the repeat made no duplicate; the count changed because paging happened before creation.
+- What I will learn next: Multi-tenancy properly — isolation models, tenant context in every call, and cross-tenant tests.

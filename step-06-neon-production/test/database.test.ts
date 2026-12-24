@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
 import { forTenant } from "../src/db/client.ts";
@@ -87,6 +87,34 @@ describe("the Worker's database connection", () => {
 
 	it("stops a query that runs too long", SLOW, async () => {
 		await expect(forTenant({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT pg_sleep(8)"))).rejects.toMatchObject({ code: "57014" });
+	});
+});
+
+describe("the log line for a dropped connection", () => {
+	afterEach(() => vi.restoreAllMocks());
+	const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+	it("isn't written when a call ends normally, or fails and is undone", SLOW, async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		await forTenant({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT 1"));
+		await expect(forTenant({ orgId: "org-a" }, () => Promise.reject(new Error("stop here")))).rejects.toThrow("stop here");
+		// Closing our own socket raises an error a few milliseconds after the call has returned.
+		await wait(500);
+		expect(log.mock.calls).toEqual([]);
+	});
+
+	it("is written, with Postgres's code only, when the connection really drops", SLOW, async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const dropped = forTenant({ orgId: "org-a" }, async (db) => {
+			const [row] = await db.catalogQuery<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+			// A second connection, with the same role, ends the first one between two of its queries.
+			await forTenant({ orgId: "org-b" }, (other) => other.catalogQuery("SELECT pg_terminate_backend($1)", [row?.pid]));
+			await vi.waitFor(() => expect(log).toHaveBeenCalled(), { timeout: 5_000 });
+			return db.catalogQuery("SELECT 1");
+		});
+		await expect(dropped).rejects.toThrow(/not queryable/);
+		// 57P01: Postgres ended the connection.
+		expect(log).toHaveBeenCalledWith("Database connection dropped", { code: "57P01" });
 	});
 });
 

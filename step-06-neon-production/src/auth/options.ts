@@ -13,7 +13,7 @@ import { fetchClientMetadataResource } from "./cimd-fetch.ts";
  * Nothing here imports `cloudflare:workers`, so Node can load it.
  */
 
-/** The one scope our tools need: read access to this company's sales data. */
+/** The one scope our tools need: reading this company's sales data and creating orders. */
 export const SALES_SCOPE = "sales";
 
 /**

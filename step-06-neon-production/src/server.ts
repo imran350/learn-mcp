@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { Caller } from "./auth/caller.ts";
 import { registerAnswerBusinessQuestion } from "./tools/answer-business-question.ts";
 import { registerCompareDesigns } from "./tools/compare-designs.ts";
+import { registerCreateOrder } from "./tools/create-order.ts";
 import { registerDescribeSchema } from "./tools/describe-schema.ts";
 import { registerGetSalesSummary } from "./tools/get-sales-summary.ts";
 import { registerListCompanyMembers } from "./tools/list-company-members.ts";
@@ -35,12 +36,14 @@ export function createServer(caller: Caller): McpServer {
 	// current role on every call: hiding a tool doesn't stop a direct call.
 	registerListCompanyMembers(server, caller);
 
-	// Sales data in Neon. All read-only, all fixed SQL, all for caller.orgId.
+	// Sales data in Neon. All fixed SQL, all for caller.orgId. Every tool here
+	// only reads, except create_order.
 	registerDescribeSchema(server, caller);
 	registerListOrders(server, caller);
 	registerGetSalesSummary(server, caller);
 	registerAnswerBusinessQuestion(server, caller);
 	registerCompareDesigns(server, caller);
+	registerCreateOrder(server, caller);
 
 	return server;
 }

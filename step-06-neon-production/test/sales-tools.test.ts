@@ -217,16 +217,18 @@ describe("describe_schema and the tool list", () => {
 		expect(tables.find((t) => t.name === "order_items")?.checks.join()).toContain("quantity > 0");
 	});
 
-	it("marks every tool read-only and takes no company from the model", SLOW, async () => {
+	it("marks only create_order as writing, and takes no company from the model", SLOW, async () => {
 		const listed = (await (await callMcp(a.token, 1, "tools/list", {})).json()) as {
-			result: { tools: { name: string; annotations?: { readOnlyHint?: boolean }; inputSchema: { properties?: object } }[] };
+			result: { tools: { name: string; annotations?: Record<string, boolean>; inputSchema: { properties?: object } }[] };
 		};
 		const tools = new Map(listed.result.tools.map((t) => [t.name, t]));
-		expect([...tools.keys()].sort()).toEqual(["answer_business_question", "compare_designs", "describe_schema", "get_sales_summary", "list_company_members", "list_orders", "who_am_i"]);
-		for (const tool of tools.values()) expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
+		expect([...tools.keys()].sort()).toEqual(["answer_business_question", "compare_designs", "create_order", "describe_schema", "get_sales_summary", "list_company_members", "list_orders", "who_am_i"]);
+		for (const tool of tools.values()) expect(tool.annotations?.readOnlyHint, tool.name).toBe(tool.name !== "create_order");
+		expect(tools.get("create_order")?.annotations).toMatchObject({ destructiveHint: false, idempotentHint: true, openWorldHint: false });
 		const inputs = (name: string) => Object.keys(tools.get(name)?.inputSchema.properties ?? {}).sort();
 		expect(inputs("answer_business_question")).toEqual(["from", "limit", "question", "to"]);
 		expect(inputs("compare_designs")).toEqual(["question"]);
+		expect(inputs("create_order")).toEqual(["customer", "items", "orderDate", "requestId"]);
 		expect(inputs("describe_schema")).toEqual([]);
 	});
 });

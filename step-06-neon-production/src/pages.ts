@@ -22,7 +22,7 @@ const SCOPE_TEXT: Record<string, string> = {
 	openid: "Know who you are",
 	profile: "See your name",
 	offline_access: "Stay connected without signing in again every hour",
-	[SALES_SCOPE]: "Read your sales data in this company",
+	[SALES_SCOPE]: "Read your sales data and create orders in this company",
 };
 
 /** Escapes text for HTML, so names and client details can't inject markup. */

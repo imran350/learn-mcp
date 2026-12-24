@@ -64,7 +64,14 @@ export async function forTenant<T>(
 	// Without a listener, a dropped connection emits an "error" event nobody
 	// handles, which crashes the request. With it, the drop is logged and the
 	// waiting query fails normally, so the tool returns a clear error.
-	client.on("error", (error) => console.error("Database connection dropped", { code: errorCode(error) }));
+	//
+	// On Workers, closing our own socket also emits an "error" a few milliseconds
+	// later, on every call. By then the work is committed or has already failed,
+	// so nothing is lost and it isn't logged.
+	let closing = false;
+	client.on("error", (error) => {
+		if (!closing) console.error("Database connection dropped", { code: errorCode(error) });
+	});
 
 	const query = async <Row extends Record<string, unknown>>(sql: string, params: unknown[]) =>
 		(await client.query<Row>(sql, params)).rows;
@@ -95,6 +102,7 @@ export async function forTenant<T>(
 			throw error;
 		}
 	} finally {
+		closing = true;
 		await client.end().catch((error: unknown) => console.error("Closing the database connection failed", { code: errorCode(error) }));
 	}
 }

@@ -22,8 +22,9 @@ export interface TenantDb {
 	 * Runs one fixed query on business tables. $1 is always the caller's
 	 * company, filled in here so no tool can forget it or pass another one;
 	 * `params` are $2 onwards. SQL that doesn't filter on `org_id = $1` is
-	 * refused. That catches a forgotten filter, not a wrong one: the
-	 * cross-company tests (and row-level security, later in this step) cover the rest.
+	 * refused. That catches a forgotten filter, not a wrong or partly missing
+	 * one. Row-level security (0009) then still hides other companies' rows, and
+	 * test/query-check.test.ts finds the mistake.
 	 */
 	companyQuery<Row extends Record<string, unknown>>(sql: string, params?: unknown[]): Promise<Row[]>;
 	/** Only for queries with no company data in them, such as the table definitions. */

@@ -1,3 +1,6 @@
+import { DEMO_ORG, setCompany } from "./company.ts";
+import { safeDbError } from "./safe-error.ts";
+
 /**
  * The migration runner: applies the numbered SQL files in db/migrations/ in
  * order, once each, and records which ones ran.
@@ -94,13 +97,16 @@ export async function runMigrations(
 			// One transaction per file: it applies completely or not at all.
 			await client.query("BEGIN");
 			try {
+				// Any rows a file adds are the demo company's. A file that must change
+				// every company's rows sets each company in turn itself.
+				await setCompany(client, DEMO_ORG);
 				// No values, so pg uses the simple protocol and a file may hold many statements.
 				await client.query(m.sql);
 				await client.query("INSERT INTO public.schema_migrations (name, checksum) VALUES ($1, $2)", [m.name, await checksum(m.sql)]);
 				await client.query("COMMIT");
 			} catch (error) {
 				await client.query("ROLLBACK");
-				throw new Error(`Migration "${m.name}" failed and was rolled back: ${error instanceof Error ? error.message : String(error)}`);
+				throw new Error(`Migration "${m.name}" failed and was rolled back: ${safeDbError(error)}`);
 			}
 			result.applied.push(m.name);
 			log(`applied ${m.name}`);

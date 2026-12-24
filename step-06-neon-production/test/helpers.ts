@@ -1,5 +1,7 @@
-import { exports } from "cloudflare:workers";
+import { createExecutionContext } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
 import { expect } from "vitest";
+import worker from "../src/index.ts";
 
 // Shared helpers for tests that run inside the Workers runtime and call the
 // real Worker from src/index.ts. They sign in the way Claude does, through
@@ -10,8 +12,25 @@ export const BASE = "http://localhost:5173";
 export const PROTOCOL_VERSION = "2026-07-28";
 const REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
 
-function call(path: string, init?: RequestInit): Promise<Response> {
-	return exports.default.fetch(`${BASE}${path}`, { redirect: "manual", ...init });
+let direct = false;
+
+function call(path: string, init?: RequestInit<IncomingRequestCfProperties>): Promise<Response> {
+	const request = new Request(`${BASE}${path}`, { redirect: "manual", ...init });
+	return Promise.resolve(direct ? worker.fetch(request, env, createExecutionContext()) : exports.default.fetch(request));
+}
+
+/**
+ * Makes every request inside `run` a plain call to the Worker's fetch handler.
+ * A request through `exports` starts afresh with the Worker's own bindings; a
+ * plain call sees the ones withEnv() swapped in (test/query-check.test.ts).
+ */
+export async function callingDirectly<T>(run: () => Promise<T>): Promise<T> {
+	direct = true;
+	try {
+		return await run();
+	} finally {
+		direct = false;
+	}
 }
 
 /** A tiny cookie jar: keeps the session cookie between sign-up and consent. */

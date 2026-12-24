@@ -355,6 +355,15 @@ describe("the migration runner", () => {
 		expect(leftovers).toEqual({ table: null, recorded: 0 });
 	});
 
+	it("keeps row values out of its error", SLOW, async () => {
+		const broken = [...MIGRATIONS, { name: "9999_broken.sql", sql: "SELECT name::int FROM public.customers;" }];
+		const error = await asOwner((client) => runMigrations(client, broken)).then(
+			() => "it ran",
+			(e: unknown) => String(e),
+		);
+		expect(error).toMatch(/9999_broken.sql" failed and was rolled back: a value in the data was refused \(Postgres code 22P02\)$/);
+	});
+
 	it("rejects badly named or duplicate-numbered files before touching the database", () => {
 		expect(() => orderMigrations([{ name: "create_customers.sql", sql: "" }])).toThrow(/must be named like/);
 		expect(() =>

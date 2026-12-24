@@ -35,20 +35,31 @@ async function addCompanyB(client: Client, orgId: string): Promise<void> {
 	await id(sheet, [2, `${B}-2`, "2026-04-15", `${B} Mart`, "mart@b.example", `${B} Sialkot`, `${B} Drill`, `${B} Tools`, "1", "1000.00"]);
 }
 
+/**
+ * Runs as this test branch's owner. On Neon that role has BYPASSRLS, so it sees
+ * every company's rows: that makes it the judge of what is really there.
+ */
+export async function asOwner<T>(run: (client: Client) => Promise<T>): Promise<T> {
+	const client = new Client({ connectionString: env.TEST_OWNER_DATABASE_URL });
+	// Closing the socket can emit an "error" event. A query that really fails still rejects.
+	client.on("error", () => {});
+	await client.connect();
+	try {
+		return await run(client);
+	} finally {
+		await client.end();
+	}
+}
+
 export async function threeCompanies(): Promise<{ a: Connection; b: Connection; c: Connection }> {
 	const a = await connectNewUser();
 	const b = await connectNewUser();
 	const c = await connectNewUser();
-	const client = new Client({ connectionString: env.TEST_OWNER_DATABASE_URL });
-	client.on("error", (error) => console.error("Neon connection error", error.message));
-	await client.connect();
-	try {
+	await asOwner(async (client) => {
 		await client.query("BEGIN");
 		await seedCompany(client, a.orgId);
 		await addCompanyB(client, b.orgId);
 		await client.query("COMMIT");
-	} finally {
-		await client.end();
-	}
+	});
 	return { a, b, c };
 }

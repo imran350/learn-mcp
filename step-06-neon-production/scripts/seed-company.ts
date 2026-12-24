@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { safeDbError } from "../db/safe-error.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
 import { connect, migratableBranch, neonFromEnv } from "./db-node.ts";
 
@@ -28,7 +29,7 @@ try {
 	console.table(counts);
 } catch (error) {
 	await client.query("ROLLBACK");
-	throw error;
+	throw new Error(`Nothing was copied: ${safeDbError(error)}`);
 } finally {
 	await client.end();
 }

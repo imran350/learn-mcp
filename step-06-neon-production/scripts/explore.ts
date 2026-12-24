@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { DEMO_ORG, setCompany } from "../db/company.ts";
 import { connect, migratableBranch, neonFromEnv } from "./db-node.ts";
 
 /**
@@ -14,7 +15,8 @@ import { connect, migratableBranch, neonFromEnv } from "./db-node.ts";
  * always rolled back at the end, so a demo UPDATE, INSERT or DELETE shows its
  * effect to the queries after it and then disappears: the branch is never
  * changed. A query that fails (an expected error, say) is reported and undone
- * on its own with a savepoint, and the rest still run.
+ * on its own with a savepoint, and the rest still run. The company is set to
+ * the demo company, whose sample data these queries are about.
  *
  * It refuses the production branch, like every db script here.
  */
@@ -45,6 +47,7 @@ const client = await connect(await api.ownerConnectionString(branch.id));
 console.log(`Branch "${branch.name}": ${queries.length} queries, all rolled back at the end.\n`);
 try {
 	await client.query("BEGIN");
+	await setCompany(client, DEMO_ORG);
 	for (const [i, q] of queries.entries()) {
 		console.log(`── ${i + 1}. ${q.title}`);
 		console.log(q.sql.replace(/^/gm, "   "));

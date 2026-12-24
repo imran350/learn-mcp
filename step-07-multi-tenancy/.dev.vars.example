@@ -1,0 +1,8 @@
+# Copy to .dev.vars (git-ignored) for `npm run dev`. Tests don't read it.
+# Generate a secret with:  node -e "console.log(crypto.randomBytes(32).toString('base64url'))"
+# Deployed, the same name is a Worker secret, set with
+# `npx cf workers secrets update BETTER_AUTH_SECRET` in your own terminal.
+BETTER_AUTH_SECRET=replace-with-at-least-32-random-characters
+
+# The database isn't here: `npm run db:connector-password -- --branch step-07-dev`
+# writes your dev branch's connection string to .env (git-ignored).

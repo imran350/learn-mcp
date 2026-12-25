@@ -11,7 +11,8 @@ export default defineConfig({
 			config: true,
 			miniflare: {
 				// stockroom_connector on this run's own Neon branch, never step-07.
-				hyperdrives: { HYPERDRIVE: inject("connectorUrl") },
+				// Two databases on it, so a test can tell which one a call reached.
+				hyperdrives: { HYPERDRIVE: inject("connectorUrl"), HYPERDRIVE_ENTERPRISE: inject("enterpriseConnectorUrl") },
 				bindings: {
 					// The auth schema, applied to the simulated D1 by test/setup.ts, so
 					// tests sign in through the real Better Auth tables.
@@ -19,8 +20,10 @@ export default defineConfig({
 					// A fixed, test-only secret, so tests don't depend on a local
 					// .dev.vars (CI has none). It signs nothing outside tests.
 					BETTER_AUTH_SECRET: "test-only-secret-not-used-anywhere-else-000000",
-					// The branch owner, only for the migration runner tests.
+					// The branch owner on each database, to set tests up and to check
+					// what is really there.
 					TEST_OWNER_DATABASE_URL: inject("ownerDatabaseUrl"),
+					TEST_ENTERPRISE_OWNER_DATABASE_URL: inject("enterpriseOwnerDatabaseUrl"),
 				},
 			},
 		})),

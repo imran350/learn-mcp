@@ -1,8 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { forTenant } from "../db/client.ts";
 import { ANOMALY_KINDS, type AnomalyKind, COMPARISON_NAMES, compareDesigns } from "../db/designs.ts";
-import type { TenantContext } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import type { RunTool } from "./errors.ts";
 
 // Keeps the reply small on a messy sheet; the total is always reported.
@@ -40,7 +39,7 @@ const outputSchema = z.object({
 });
 
 /** Runs one fixed question against both designs and reports where they disagree, and why. */
-export function registerCompareDesigns(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerCompareDesigns(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"compare_designs",
 		{
@@ -61,7 +60,7 @@ export function registerCompareDesigns(server: McpServer, ctx: TenantContext, ru
 		},
 		async ({ question }) =>
 			run("compare_designs", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
-				const { rows, anomalies, totals } = await forTenant(ctx, (db) => compareDesigns(db, question));
+				const { rows, anomalies, totals } = await ctx.forTenant((db) => compareDesigns(db, question));
 				const different = rows.filter((r) => r.difference !== 0 || r.flat === null || r.normalized === null);
 				const output = {
 					question,

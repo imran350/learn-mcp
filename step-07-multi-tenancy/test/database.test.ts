@@ -4,7 +4,7 @@ import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
-import { forTenant } from "../src/db/client.ts";
+import { forShared } from "./companies.ts";
 
 // These run against this test run's own Neon branch (test/global-setup.ts),
 // already migrated, so they exercise real Postgres, not a mock.
@@ -31,7 +31,7 @@ const COMPANY = "SELECT current_setting('app.tenant_id', true) AS company";
 
 describe("the Worker's database connection", () => {
 	it("connects as stockroom_connector, set to the caller's company", SLOW, async () => {
-		const seen = await forTenant({ orgId: "org-a" }, async (db) => {
+		const seen = await forShared({ orgId: "org-a" }, async (db) => {
 			const [row] = await db.catalogQuery<{ who: string; company: string }>(
 				"SELECT current_user AS who, current_setting('app.tenant_id', true) AS company",
 			);
@@ -44,7 +44,7 @@ describe("the Worker's database connection", () => {
 		const companies = Array.from({ length: 20 }, (_, i) => `org-${i}`);
 		const seen = await Promise.all(
 			companies.map((orgId) =>
-				forTenant({ orgId }, async (db) => {
+				forShared({ orgId }, async (db) => {
 					await db.catalogQuery("SELECT pg_sleep(0.05)");
 					return (await db.catalogQuery<{ company: string }>(COMPANY))[0]?.company;
 				}),
@@ -68,9 +68,9 @@ describe("the Worker's database connection", () => {
 	it("refuses writes in a read call, and undoes a write call that fails", SLOW, async () => {
 		const addOrder = `INSERT INTO public.orders (org_id, customer_id, order_no, order_date)
 			SELECT org_id, customer_id, 'ROLLBACK-1', '2026-01-01' FROM public.customers WHERE org_id = $1 LIMIT 1 RETURNING order_no`;
-		await expect(forTenant({ orgId: "demo" }, (db) => db.companyQuery(addOrder))).rejects.toThrow(/read-only transaction/);
+		await expect(forShared({ orgId: "demo" }, (db) => db.companyQuery(addOrder))).rejects.toThrow(/read-only transaction/);
 
-		const failing = forTenant(
+		const failing = forShared(
 			{ orgId: "demo" },
 			async (db) => {
 				expect(await db.companyQuery(addOrder)).toEqual([{ order_no: "ROLLBACK-1" }]);
@@ -79,14 +79,14 @@ describe("the Worker's database connection", () => {
 			{ write: true },
 		);
 		await expect(failing).rejects.toThrow("stop here");
-		const left = await forTenant({ orgId: "demo" }, (db) =>
+		const left = await forShared({ orgId: "demo" }, (db) =>
 			db.companyQuery("SELECT 1 FROM public.orders WHERE org_id = $1 AND order_no = 'ROLLBACK-1'"),
 		);
 		expect(left).toEqual([]);
 	});
 
 	it("stops a query that runs too long", SLOW, async () => {
-		await expect(forTenant({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT pg_sleep(8)"))).rejects.toMatchObject({ code: "57014" });
+		await expect(forShared({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT pg_sleep(8)"))).rejects.toMatchObject({ code: "57014" });
 	});
 });
 
@@ -96,8 +96,8 @@ describe("the log line for a dropped connection", () => {
 
 	it("isn't written when a call ends normally, or fails and is undone", SLOW, async () => {
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
-		await forTenant({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT 1"));
-		await expect(forTenant({ orgId: "org-a" }, () => Promise.reject(new Error("stop here")))).rejects.toThrow("stop here");
+		await forShared({ orgId: "org-a" }, (db) => db.catalogQuery("SELECT 1"));
+		await expect(forShared({ orgId: "org-a" }, () => Promise.reject(new Error("stop here")))).rejects.toThrow("stop here");
 		// Closing our own socket raises an error a few milliseconds after the call has returned.
 		await wait(500);
 		expect(log.mock.calls).toEqual([]);
@@ -105,10 +105,10 @@ describe("the log line for a dropped connection", () => {
 
 	it("is written, with the company and Postgres's code only, when the connection really drops", SLOW, async () => {
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
-		const dropped = forTenant({ orgId: "org-a" }, async (db) => {
+		const dropped = forShared({ orgId: "org-a" }, async (db) => {
 			const [row] = await db.catalogQuery<{ pid: number }>("SELECT pg_backend_pid() AS pid");
 			// A second connection, with the same role, ends the first one between two of its queries.
-			await forTenant({ orgId: "org-b" }, (other) => other.catalogQuery("SELECT pg_terminate_backend($1)", [row?.pid]));
+			await forShared({ orgId: "org-b" }, (other) => other.catalogQuery("SELECT pg_terminate_backend($1)", [row?.pid]));
 			await vi.waitFor(() => expect(log).toHaveBeenCalled(), { timeout: 5_000 });
 			return db.catalogQuery("SELECT 1");
 		});
@@ -152,6 +152,7 @@ describe("the connector role's rights", () => {
 			{ name: "public.order_items", rights: "INSERT SELECT" },
 			{ name: "public.orders", rights: "INSERT SELECT" },
 			{ name: "public.products", rights: "SELECT" },
+			{ name: "public.tenants", rights: "SELECT" },
 			{ name: "staging.flat_sales", rights: "SELECT" },
 		]);
 	});
@@ -166,8 +167,11 @@ describe("the connector role's rights", () => {
 		["empty a table", "TRUNCATE public.order_items"],
 		["add a customer", "INSERT INTO public.customers (org_id, name, email, city) VALUES ('org-a', 'A', 'a@b.example', 'C')"],
 		["read the migration list", "SELECT * FROM public.schema_migrations"],
+		["give its company a tier", "INSERT INTO public.tenants (org_id, tier, binding) VALUES ('org-a', 'enterprise', 'HYPERDRIVE_ENTERPRISE')"],
+		["change its company's tier", "UPDATE public.tenants SET tier = 'shared', binding = NULL"],
+		["remove its company's tier", "DELETE FROM public.tenants"],
 	])("can't %s", SLOW, async (_what, sql) => {
-		await expect(forTenant({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/permission denied|must be owner/);
+		await expect(forShared({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/permission denied|must be owner/);
 	});
 
 	it("replaces stockroom_reader, which can no longer log in or read", SLOW, async () => {
@@ -184,7 +188,7 @@ describe("the connector role's rights", () => {
 
 describe("the flat spreadsheet table (0002)", () => {
 	it("holds the same 245 demo rows on every branch, readable by the Worker", SLOW, async () => {
-		const stats = await forTenant({ orgId: "demo" }, async (db) => {
+		const stats = await forShared({ orgId: "demo" }, async (db) => {
 			const [row] = await db.companyQuery<{ total: string; multi: string; orgs: string }>(
 				`SELECT count(*) AS total,
 				        count(*) FILTER (WHERE product_name LIKE '%;%') AS multi,
@@ -198,7 +202,7 @@ describe("the flat spreadsheet table (0002)", () => {
 	});
 
 	it("contains the anomalies the normalization steps fix", SLOW, async () => {
-		const conflicts = await forTenant({ orgId: "demo" }, (db) =>
+		const conflicts = await forShared({ orgId: "demo" }, (db) =>
 			db.companyQuery<{ name: string; values: string }>(
 				`SELECT customer_name AS name, string_agg(DISTINCT customer_city, ' / ') AS values
 				   FROM staging.flat_sales WHERE org_id = $1
@@ -216,7 +220,7 @@ describe("the flat spreadsheet table (0002)", () => {
 	});
 
 	it("returns dates as the calendar day, not a shifted JS Date", SLOW, async () => {
-		const [first] = await forTenant({ orgId: "demo" }, (db) =>
+		const [first] = await forShared({ orgId: "demo" }, (db) =>
 			db.companyQuery<{ order_date: unknown }>("SELECT order_date FROM staging.flat_sales WHERE org_id = $1 AND row_no = 1"),
 		);
 		expect(first?.order_date).toBe("2026-01-02");
@@ -237,7 +241,7 @@ function rolledBack<T>(run: (client: Client) => Promise<T>): Promise<T> {
 
 describe("the normalized tables (0003 to 0005)", () => {
 	it("keep every sale: 251 lines, 125 orders, the same revenue as the sheet", SLOW, async () => {
-		const [totals] = await forTenant({ orgId: "demo" }, (db) =>
+		const [totals] = await forShared({ orgId: "demo" }, (db) =>
 			db.companyQuery(
 				`SELECT count(*)::int AS lines, count(DISTINCT order_id)::int AS orders,
 				        sum(quantity * unit_price) =
@@ -253,7 +257,7 @@ describe("the normalized tables (0003 to 0005)", () => {
 	});
 
 	it("settle the two contradictions, and are readable by the Worker", SLOW, async () => {
-		await forTenant({ orgId: "demo" }, async (db) => {
+		await forShared({ orgId: "demo" }, async (db) => {
 			expect(await db.companyQuery("SELECT city FROM public.customers WHERE org_id = $1 AND name = $2", ["Al-Noor Traders"])).toEqual([
 				{ city: "Islamabad" },
 			]);

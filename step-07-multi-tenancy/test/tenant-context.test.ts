@@ -1,30 +1,20 @@
 import { env, exports, withEnv } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { auth } from "../src/auth/index.ts";
-import { TOOL_NAMES, type ToolName } from "../src/call-log.ts";
+import { TOOL_NAMES } from "../src/call-log.ts";
 import { parseTenantContext, type TenantContext } from "../src/tenant/context.ts";
 import { tenantEnvelope, tenantEnvelopeSchema, tenantKey, tenantName, tenantObjectName } from "../src/tenant/names.ts";
 import { threeCompanies } from "./companies.ts";
 import { BASE, callingDirectly, callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims } from "./helpers.ts";
+import { logOf } from "./logs.ts";
+import { each, VALID } from "./tool-calls.ts";
 
 // One tenant context per request: the names built from it, the ways people try
 // to get around it, and the one log line each call leaves.
 
 const SLOW = { timeout: 60_000 };
 
-const CTX: TenantContext = { orgId: "org-a", userId: "user-1", role: "member", tier: "shared", clientId: "app", requestId: "req-1" };
-
-/** Input each tool accepts, so that a refusal can only be about what a test adds to it. */
-const VALID: Record<ToolName, Record<string, unknown>> = {
-	answer_business_question: { question: "best_customers" },
-	compare_designs: { question: "revenue_by_city" },
-	create_order: { customer: "Nobody Trading", items: [{ product: "Nothing", quantity: 1 }], requestId: "tenant-context-1" },
-	describe_schema: {},
-	get_sales_summary: { groupBy: "month" },
-	list_company_members: {},
-	list_orders: {},
-	who_am_i: {},
-};
+const CTX: TenantContext = { orgId: "org-a", userId: "user-1", role: "member", tier: "shared", binding: null, clientId: "app", requestId: "req-1" };
 
 const addMember = (person: Connection, company: Connection) =>
 	auth.api.addMember({ body: { userId: person.userId, organizationId: company.orgId, role: "member" } });
@@ -75,7 +65,9 @@ describe("the tenant context", () => {
 	it("can't be changed, or built half-way", () => {
 		const ctx = parseTenantContext(CTX);
 		expect(() => Object.assign(ctx, { orgId: "org-b" })).toThrow(TypeError);
-		for (const bad of [undefined, {}, { ...CTX, orgId: "" }, { ...CTX, role: "owner" }, { ...CTX, tier: "gold" }]) {
+		const { tier: _tier, ...noTier } = CTX;
+		const badRoutes = [noTier, { ...CTX, tier: "gold" }, { ...CTX, tier: "enterprise" }, { ...CTX, binding: "HYPERDRIVE_ENTERPRISE" }];
+		for (const bad of [undefined, {}, { ...CTX, orgId: "" }, { ...CTX, role: "owner" }, ...badRoutes]) {
 			expect(() => parseTenantContext(bad), JSON.stringify(bad)).toThrow();
 		}
 	});
@@ -125,15 +117,14 @@ describe("a call can't get around the tenant context", () => {
 	it("with an argument that names another company or user: every tool refuses it", SLOW, async () => {
 		const [me, other] = [await connectNewUser(), await connectNewUser()];
 		const fields = { org_id: other.orgId, orgId: other.orgId, companyId: other.orgId, tenant: other.orgId, user_id: other.userId, userId: other.userId, role: "admin" };
-		for (const name of TOOL_NAMES) {
-			for (const [field, value] of Object.entries(fields)) {
-				const result = await callTool(me.token, name, { ...VALID[name], [field]: value });
-				expect(result.isError, `${name} with ${field}`).toBe(true);
-				expect(result.structuredContent, `${name} with ${field}`).toBeUndefined();
-				// Refused because of that field, not something else in the input.
-				expect(result.content[0]?.text, `${name} with ${field}`).toContain(field);
-			}
-		}
+		const calls = TOOL_NAMES.flatMap((name) => Object.entries(fields).map(([field, value]) => ({ name, field, value })));
+		await each(calls, async ({ name, field, value }) => {
+			const result = await callTool(me.token, name, { ...VALID[name], [field]: value });
+			expect(result.isError, `${name} with ${field}`).toBe(true);
+			expect(result.structuredContent, `${name} with ${field}`).toBeUndefined();
+			// Refused because of that field, not something else in the input.
+			expect(result.content[0]?.text, `${name} with ${field}`).toContain(field);
+		});
 	});
 
 	it("because no tool has such an input, at any depth", SLOW, async () => {
@@ -159,17 +150,6 @@ describe("the log line for a tool call", () => {
 		({ b } = await threeCompanies());
 	}, 90_000);
 	afterEach(() => vi.restoreAllMocks());
-
-	type Line = { company: string; user: string; app: string; requestId: string; tool?: string; outcome: string; code?: string; ms?: number };
-
-	/** Runs `run` and returns every line it logged, as data and as raw text. */
-	async function logOf(run: () => Promise<unknown>): Promise<{ lines: Line[]; raw: string }> {
-		const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
-		await run();
-		const calls = spies.flatMap((spy) => spy.mock.calls);
-		vi.restoreAllMocks();
-		return { lines: calls.filter(([message]) => message === "Tool call").map(([, line]) => line as Line), raw: JSON.stringify(calls) };
-	}
 
 	it("names the company, user, app, tool and outcome, once per call, for every tool", SLOW, async () => {
 		for (const tool of TOOL_NAMES) {
@@ -227,8 +207,13 @@ describe("the log line for a tool call", () => {
 	});
 
 	it("records a failure by its code only", SLOW, async () => {
+		// The tier lookup connects first and works. The tool's own connection fails.
+		// (A failed lookup is in test/tenant-routing.test.ts.)
+		const working = env.HYPERDRIVE.connectionString;
+		let connections = 0;
 		const HYPERDRIVE = {
 			get connectionString(): string {
+				if (++connections === 1) return working;
 				throw new Error("password=hunter2 for Al-Noor Traders");
 			},
 		};

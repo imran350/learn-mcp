@@ -1,8 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { forTenant } from "../db/client.ts";
 import { createOrder } from "../db/create-order.ts";
-import type { TenantContext } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
 import { asTable } from "./shared.ts";
 
@@ -57,7 +56,7 @@ const outputSchema = z.object({
  * than those two was already refused by resolveTenant, which reads the role
  * fresh from D1 on every request.
  */
-export function registerCreateOrder(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerCreateOrder(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"create_order",
 		{
@@ -83,7 +82,7 @@ export function registerCreateOrder(server: McpServer, ctx: TenantContext, run: 
 						}
 					}
 
-					const result = await forTenant(ctx, (db) => createOrder(db, ctx.userId, asked), { write: true });
+					const result = await ctx.forTenant((db) => createOrder(db, ctx.userId, asked), { write: true });
 					if ("problem" in result) return toolError(`No order was created. ${result.problem}`);
 
 					const { created, order } = result;

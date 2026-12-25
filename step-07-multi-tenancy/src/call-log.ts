@@ -33,6 +33,8 @@ export interface CallOutcome {
 	outcome: "ok" | "refused" | "failed";
 	/** An error code or a fixed reason. Never an error's message: it can hold row values. */
 	code?: string;
+	/** The error code behind `code`, when that is one of our own reasons. */
+	cause?: string;
 	ms?: number;
 }
 

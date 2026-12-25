@@ -37,11 +37,18 @@ export default defineConfig(({ mode }) => ({
 			// The business database: Neon Postgres, through Hyperdrive, which pools
 			// connections and holds the password of stockroom_connector (never the
 			// owner), so the Worker has no database secret. Query caching is off. Made
-			// with `npm run hyperdrive:create`; an ID isn't a secret.
+			// with `npm run hyperdrive:create -- --database shared`; an ID isn't a secret.
 			// `npm run dev` skips Hyperdrive and connects straight to step-07-dev, with
-			// the string `npm run db:connector-password` writes to .env. Tests get one
-			// for a Neon branch made for the test run.
+			// the strings `npm run db:connector-password` writes to .env, one for each
+			// binding. Tests get theirs for a Neon branch made for the test run.
+			//
+			// This is the shared database: most companies' data, and the tenants
+			// table that says which company has a database of its own.
 			HYPERDRIVE: bindings.hyperdrive({ id: "263bbfd709114513bbd53cd9ddb342b3" }),
+			// The enterprise company's own database, in its own Neon project. Made with
+			// `npm run hyperdrive:create -- --database enterprise`, caching off too.
+			// Only the router (src/db/client.ts) reads this name, from the tenants table.
+			HYPERDRIVE_ENTERPRISE: bindings.hyperdrive({ id: "c0572a08068f4138b77a64155d0b1455" }),
 		},
 	},
 }));

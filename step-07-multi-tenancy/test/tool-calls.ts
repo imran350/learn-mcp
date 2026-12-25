@@ -1,3 +1,4 @@
+import type { ToolName } from "../src/call-log.ts";
 import { COMPARISON_NAMES } from "../src/db/designs.ts";
 import { GROUPS, QUESTION_NAMES } from "../src/db/questions.ts";
 import { callTool, type Connection, type ToolResult } from "./helpers.ts";
@@ -20,6 +21,18 @@ export const READS: Call[] = [
 	{ tool: "list_orders", args: { limit: 50, customer: "o", product: "s" } },
 	{ tool: "answer_business_question", args: { question: "quiet_customers", from: "2026-03-01", to: "2026-04-30" } },
 ];
+
+/** One input each tool accepts, so that a refusal can only be about what a test adds to it. */
+export const VALID: Record<ToolName, Record<string, unknown>> = {
+	answer_business_question: { question: "best_customers" },
+	compare_designs: { question: "revenue_by_city" },
+	create_order: { customer: "Nobody Trading", items: [{ product: "Nothing", quantity: 1 }], requestId: "tenant-context-1" },
+	describe_schema: {},
+	get_sales_summary: { groupBy: "month" },
+	list_company_members: {},
+	list_orders: {},
+	who_am_i: {},
+};
 
 export const TOOL_NAMES = [...new Set(READS.map((call) => call.tool)), "create_order"].sort();
 

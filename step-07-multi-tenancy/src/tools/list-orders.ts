@@ -1,8 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { forTenant } from "../db/client.ts";
 import { decodeCursor, encodeCursor, listOrders, type OrderFilters } from "../db/orders.ts";
-import type { TenantContext } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
@@ -48,7 +47,7 @@ function filtersFor(asked: OrderFilters, fromCursor?: OrderFilters): OrderFilter
 }
 
 /** One page of orders, newest first. Only headers and totals, to stay small. */
-export function registerListOrders(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerListOrders(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"list_orders",
 		{
@@ -79,7 +78,7 @@ export function registerListOrders(server: McpServer, ctx: TenantContext, run: R
 					const problem = periodProblem(filters.from, filters.to);
 					if (problem) return toolError(problem);
 
-					const page = await forTenant(ctx, (db) => listOrders(db, filters, limit, after));
+					const page = await ctx.forTenant((db) => listOrders(db, filters, limit, after));
 					const nextCursor = page.next ? encodeCursor({ orgId: ctx.orgId, userId: ctx.userId, ...page.next, filters }) : null;
 
 					let text: string;

@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { RequestScope } from "./auth/token.ts";
 import { registerAnswerBusinessQuestion } from "./tools/answer-business-question.ts";
 import { registerCompareDesigns } from "./tools/compare-designs.ts";
+import { toolContext } from "./tools/context.ts";
 import { registerCreateOrder } from "./tools/create-order.ts";
 import { registerDescribeSchema } from "./tools/describe-schema.ts";
 import { toolRunner } from "./tools/errors.ts";
@@ -18,16 +19,17 @@ import { registerWhoAmI } from "./tools/who-am-i.ts";
  * Worker isolate serves many requests at once, and a shared server would mix
  * their state.
  *
- * `ctx` is the tenant context: the user, the company chosen when they connected
- * (from the verified token), and their role and tier, looked up for this request.
- * Every tool gets it from here, never from its own arguments, and any resource
- * or prompt added later must too. `run` is what each tool does its work in, so
- * every call is logged the same way.
+ * `tenant` is the tenant context: the user, the company chosen when they
+ * connected (from the verified token), and their role and tier, looked up for
+ * this request. Tools get `ctx`, the same without the tier, from here and never
+ * from their own arguments, and any resource or prompt added later must too.
+ * `run` is what each tool does its work in, so every call is logged the same way.
  *
- * The sales tools reach Neon only through src/db/, whose client fills in the
- * company for every query on business tables.
+ * The sales tools reach Neon only through ctx.forTenant(), which picks the
+ * company's database and fills in the company for every query on business tables.
  */
-export function createServer({ ctx, ran }: RequestScope): McpServer {
+export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
+	const ctx = toolContext(tenant);
 	const run = toolRunner(ctx, ran);
 	const server = new McpServer({
 		name: "learn-mcp-step-07",

@@ -1,8 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { forTenant } from "../src/db/client.ts";
 import { COMPARISON_NAMES } from "../src/db/designs.ts";
 import { QUESTION_NAMES } from "../src/db/questions.ts";
-import { B, threeCompanies } from "./companies.ts";
+import { B, forShared, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, type Connection, type ToolResult } from "./helpers.ts";
 
 // The three sales tools, called over MCP with real tokens, against this test
@@ -93,7 +92,7 @@ describe("one company never sees another's rows", () => {
 	});
 
 	it("because a company query without the filter is refused before it runs", SLOW, async () => {
-		await forTenant({ orgId: b.orgId }, async (db) => {
+		await forShared(b,async (db) => {
 			await expect(db.companyQuery("SELECT name FROM public.customers")).rejects.toThrow(/must filter on org_id = \$1/);
 			await expect(db.companyQuery("SELECT name FROM public.customers WHERE org_id = $12")).rejects.toThrow(/must filter/);
 		});

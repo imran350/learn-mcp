@@ -1,7 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { auth } from "../auth/index.ts";
-import { ROLES, type TenantContext } from "../tenant/context.ts";
+import { ROLES } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import type { RunTool } from "./errors.ts";
 
 const outputSchema = z.object({
@@ -17,7 +18,7 @@ const outputSchema = z.object({
  * token and a fresh D1 lookup (the tenant context), never from the model, so it
  * takes no input at all and refuses any it is given.
  */
-export function registerWhoAmI(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerWhoAmI(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"who_am_i",
 		{

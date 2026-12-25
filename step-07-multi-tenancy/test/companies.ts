@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
 import { seedCompany } from "../db/seed.ts";
+import { forTenant, type TenantDb, type TenantOptions } from "../src/db/client.ts";
 import { type Connection, connectNewUser } from "./helpers.ts";
 
 // Three signed-in companies that share the same tables:
@@ -9,8 +10,12 @@ import { type Connection, connectNewUser } from "./helpers.ts";
 //   C has nothing.
 export const B = "B-only";
 
-/** Company B: two orders, one of them squeezed into one row of the sheet. */
-async function addCompanyB(client: Client, orgId: string): Promise<void> {
+/** Runs queries as a shared-tier company. forTenant() has no default route, so tests must name one too. */
+export const forShared = <T>(ctx: { orgId: string }, run: (db: TenantDb) => Promise<T>, options?: TenantOptions): Promise<T> =>
+	forTenant({ orgId: ctx.orgId, tier: "shared", binding: null }, run, options);
+
+/** Company B's data, every name marked: two orders, one of them squeezed into one row of the sheet. */
+export async function addMarkedCompany(client: Client, orgId: string, B: string): Promise<void> {
 	const id = async (sql: string, params: unknown[]) => (await client.query(sql, [orgId, ...params])).rows[0]?.id as string;
 	const customer = "INSERT INTO public.customers (org_id, name, email, city) VALUES ($1, $2, $3, $4) RETURNING customer_id AS id";
 	const product = "INSERT INTO public.products (org_id, category_id, name, list_price) VALUES ($1, $2, $3, $4) RETURNING product_id AS id";
@@ -39,8 +44,8 @@ async function addCompanyB(client: Client, orgId: string): Promise<void> {
  * Runs as this test branch's owner. On Neon that role has BYPASSRLS, so it sees
  * every company's rows: that makes it the judge of what is really there.
  */
-export async function asOwner<T>(run: (client: Client) => Promise<T>): Promise<T> {
-	const client = new Client({ connectionString: env.TEST_OWNER_DATABASE_URL });
+export async function asOwner<T>(run: (client: Client) => Promise<T>, database: "shared" | "enterprise" = "shared"): Promise<T> {
+	const client = new Client({ connectionString: database === "shared" ? env.TEST_OWNER_DATABASE_URL : env.TEST_ENTERPRISE_OWNER_DATABASE_URL });
 	// Closing the socket can emit an "error" event. A query that really fails still rejects.
 	client.on("error", () => {});
 	await client.connect();
@@ -58,7 +63,7 @@ export async function threeCompanies(): Promise<{ a: Connection; b: Connection; 
 	await asOwner(async (client) => {
 		await client.query("BEGIN");
 		await seedCompany(client, a.orgId);
-		await addCompanyB(client, b.orgId);
+		await addMarkedCompany(client, b.orgId, B);
 		await client.query("COMMIT");
 	});
 	return { a, b, c };

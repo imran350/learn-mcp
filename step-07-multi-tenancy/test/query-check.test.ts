@@ -1,8 +1,7 @@
 import { env, withEnv } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
-import { forTenant } from "../src/db/client.ts";
-import { threeCompanies } from "./companies.ts";
+import { forShared, threeCompanies } from "./companies.ts";
 import { callingDirectly, callTool, connect, type Connection, type ToolResult } from "./helpers.ts";
 import { allReads } from "./tool-calls.ts";
 
@@ -42,7 +41,7 @@ async function asBypassingOwner<T>(run: () => Promise<T>): Promise<T> {
 
 describe("query check: every tool, with row-level security out of the way", () => {
 	it("really is out of the way for the owner, and not for the connector", SLOW, async () => {
-		const companies = () => forTenant(b, (db) => db.catalogQuery("SELECT count(DISTINCT org_id)::int AS n FROM public.orders"));
+		const companies = () => forShared(b,(db) => db.catalogQuery("SELECT count(DISTINCT org_id)::int AS n FROM public.orders"));
 		expect(await companies()).toEqual([{ n: 1 }]);
 		expect(((await asBypassingOwner(companies))[0] as { n: number }).n).toBeGreaterThanOrEqual(3);
 	});

@@ -18,11 +18,25 @@ export async function readMigrationFiles(): Promise<Migration[]> {
 	return Promise.all(names.map(async (name) => ({ name, sql: await readFile(join(MIGRATIONS_DIR, name), "utf8") })));
 }
 
-export function neonFromEnv(): NeonApi {
-	const apiKey = process.env.NEON_API_KEY;
-	const projectId = process.env.NEON_PROJECT_ID;
+/** The Neon projects, and where each one's key and ID are in .env.neon. */
+const PROJECTS = {
+	/** learn-mcp: the shared database, and every test and local database. */
+	shared: { key: "NEON_API_KEY", id: "NEON_PROJECT_ID" },
+	/** learn-mcp-enterprise: only the enterprise company's live database. */
+	enterprise: { key: "NEON_ENTERPRISE_API_KEY", id: "NEON_ENTERPRISE_PROJECT_ID" },
+} as const;
+export type NeonProject = keyof typeof PROJECTS;
+
+export function neonFromEnv(project: NeonProject = "shared"): NeonApi {
+	const names = PROJECTS[project];
+	const apiKey = process.env[names.key];
+	const projectId = process.env[names.id];
 	if (!apiKey || !projectId) {
-		throw new Error("Set NEON_API_KEY and NEON_PROJECT_ID in step-07-multi-tenancy/.env.neon (see .env.neon.example).");
+		throw new Error(`Set ${names.key} and ${names.id} in step-07-multi-tenancy/.env.neon (see .env.neon.example).`);
+	}
+	// The same ID twice would put the enterprise company back beside everyone else, unnoticed.
+	if (project === "enterprise" && projectId === process.env[PROJECTS.shared.id]) {
+		throw new Error(`${names.id} is the same project as ${PROJECTS.shared.id}. The enterprise company needs a project of its own.`);
 	}
 	return new NeonApi(apiKey, projectId);
 }
@@ -35,8 +49,29 @@ export async function connect(connectionString: string): Promise<Client> {
 	return client;
 }
 
-/** Applies every migration to a branch, as its owner, over a direct connection. */
-export async function migrateBranch(ownerUrl: string, log: (line: string) => void): Promise<string[]> {
+/** The same server and login, another database on it. */
+export function withDatabase(ownerUrl: string, database: string): string {
+	const url = new URL(ownerUrl);
+	url.pathname = `/${database}`;
+	return url.toString();
+}
+
+/** Makes a second database on a branch, for tests and local development. Returns its owner URL. */
+export async function ensureDatabase(ownerUrl: string, database: string): Promise<string> {
+	// CREATE DATABASE can't take a $1 parameter, so the name must be plain.
+	if (!/^[a-z_]{1,63}$/.test(database)) throw new Error(`"${database}" isn't a plain database name.`);
+	const client = await connect(ownerUrl);
+	try {
+		const { rows } = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [database]);
+		if (rows.length === 0) await client.query(`CREATE DATABASE ${database}`);
+	} finally {
+		await client.end();
+	}
+	return withDatabase(ownerUrl, database);
+}
+
+/** Applies every migration to one database, as its owner, over a direct connection. */
+export async function migrateDatabase(ownerUrl: string, log: (line: string) => void): Promise<string[]> {
 	const client = await connect(ownerUrl);
 	try {
 		return (await runMigrations(client, await readMigrationFiles(), log)).applied;

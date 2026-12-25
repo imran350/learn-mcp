@@ -61,13 +61,16 @@ const protectedMcp = requireMcpAuth(
 		if (!isAccessToken(token)) return notAnAccessTokenResponse(MCP_RESOURCE);
 		const asked = await toolsAskedFor(request);
 
-		// The token is valid. Now: who is this, for which company, and what is
-		// their role right now? Resolved once here, and used for the whole request.
+		// The token is valid. Now: who is this, for which company, what is their
+		// role right now, and which database holds that company's data? Resolved
+		// once here, and used for the whole request.
 		const ctx = await resolveTenant(claims);
 		if ("status" in ctx) {
+			// 403: this person may not. 503: something on our side is broken.
+			const outcome = ctx.status === 403 ? "refused" : "failed";
 			// One line even when no tool was asked for: a removed member's app
 			// usually starts by listing the tools.
-			for (const tool of asked.length > 0 ? asked : [undefined]) logCall(ctx.who, { tool, outcome: "refused", code: ctx.code });
+			for (const tool of asked.length > 0 ? asked : [undefined]) logCall(ctx.who, { tool, outcome, code: ctx.code, cause: ctx.cause });
 			return rejectionResponse(ctx);
 		}
 

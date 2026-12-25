@@ -2,9 +2,9 @@ import { env } from "cloudflare:workers";
 import { Client } from "pg";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
-import { forTenant, type TenantDb } from "../src/db/client.ts";
+import type { TenantDb } from "../src/db/client.ts";
 import { createOrder, type SavedOrder } from "../src/db/create-order.ts";
-import { B, threeCompanies } from "./companies.ts";
+import { B, forShared, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
 
 // create_order, called over MCP with real tokens, as the companies in
@@ -89,7 +89,7 @@ describe("create_order saves one complete order", () => {
 		const before = await orderCount(b);
 		const requestId = newId();
 		let headerSaved = false;
-		const failing = forTenant(
+		const failing = forShared(
 			b,
 			(db) => {
 				const failsOnLines: TenantDb = {

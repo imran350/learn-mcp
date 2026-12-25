@@ -4,10 +4,13 @@ import { pgTypes } from "../../db/pg-types.ts";
 import { errorCode } from "../error-code.ts";
 import type { TenantContext } from "../tenant/context.ts";
 import { tenantName } from "../tenant/names.ts";
+import { bindingFor, type DatabaseBinding, parseRoute, ROUTE_SQL, SHARED_BINDING, type TenantRoute } from "../tenant/route.ts";
 
 /**
- * The ONE place the Worker talks to Neon. Tools never import pg: they call
- * forTenant() and get a small TenantDb.
+ * The ONE place the Worker talks to Neon, and THE TENANT ROUTER: forTenant()
+ * picks the database from the company's route. Tools never import pg or this
+ * file's forTenant(): they get one already tied to the caller (src/server.ts)
+ * and a small TenantDb, so no tool can tell which database it is using.
  *
  * The connection goes through Hyperdrive, which keeps a pool of connections
  * open near the database and lends one out for each transaction. So opening a
@@ -44,20 +47,49 @@ const STATEMENT_TIMEOUT_MS = 5_000;
 // A backstop in the Worker, in case the network drops and Postgres's answer never arrives.
 const QUERY_TIMEOUT_MS = 10_000;
 
+/** Whose transaction it is, for the company setting and the log. */
+type Caller = Pick<TenantContext, "orgId"> & Partial<Pick<TenantContext, "requestId">>;
+
 /**
- * Runs one tool call's queries in ONE transaction, for the caller's company.
+ * Runs one tool call's queries for the caller's company, in that company's own
+ * database. The route has no default: a caller without one doesn't compile, and
+ * an unknown one throws before anything connects.
+ */
+export async function forTenant<T>(
+	ctx: Caller & Pick<TenantContext, "tier" | "binding">,
+	run: (db: TenantDb) => Promise<T>,
+	options?: TenantOptions,
+): Promise<T> {
+	return inTransaction(bindingFor(ctx), ctx, run, options);
+}
+
+/** forTenant(), already tied to one caller. This is what a tool gets. */
+export type ForCaller = <T>(run: (db: TenantDb) => Promise<T>, options?: TenantOptions) => Promise<T>;
+
+/**
+ * Which database holds this company's data. Always asks the shared database,
+ * and is the only thing an enterprise company's request does there. Returns
+ * undefined for a row this code doesn't understand; the caller must refuse.
+ */
+export async function readRoute(ctx: Caller): Promise<TenantRoute | undefined> {
+	return parseRoute(await inTransaction(SHARED_BINDING, ctx, (db) => db.companyQuery(ROUTE_SQL)));
+}
+
+/**
+ * Runs `run` in ONE transaction, on one database, for one company.
  *
  * set_config(..., true) lasts until the transaction ends, so the connection
  * goes back to Hyperdrive's pool with no company set. If `run` throws,
  * everything it wrote is rolled back.
  */
-export async function forTenant<T>(
-	ctx: Pick<TenantContext, "orgId"> & Partial<Pick<TenantContext, "requestId">>,
+async function inTransaction<T>(
+	binding: DatabaseBinding,
+	ctx: Caller,
 	run: (db: TenantDb) => Promise<T>,
 	{ write = false }: TenantOptions = {},
 ): Promise<T> {
 	const client = new Client({
-		connectionString: env.HYPERDRIVE.connectionString,
+		connectionString: env[binding].connectionString,
 		connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
 		query_timeout: QUERY_TIMEOUT_MS,
 		// Dates come back as "2026-01-02", not a JS Date that can shift a day.

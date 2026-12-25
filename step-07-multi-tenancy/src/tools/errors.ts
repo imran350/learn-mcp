@@ -24,7 +24,7 @@ export function toolError(text: string): CallToolResult {
 export type RunTool = (tool: ToolName, whatToDo: string, body: () => Promise<CallToolResult>) => Promise<CallToolResult>;
 
 /** Makes the runner for one request. `ran` collects the tools that started. */
-export function toolRunner(ctx: TenantContext, ran: ToolName[] = []): RunTool {
+export function toolRunner(ctx: Pick<TenantContext, "orgId" | "userId" | "clientId" | "requestId">,ran: ToolName[] = []): RunTool {
 	return async (tool, whatToDo, body) => {
 		ran.push(tool);
 		const started = Date.now();

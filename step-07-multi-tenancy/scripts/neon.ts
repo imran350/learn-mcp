@@ -26,6 +26,9 @@ export const EARLIER_STEP_BRANCH_NAMES: readonly string[] = ["step-05", "step-05
 /** Branches no script may ever delete, whatever else is true. */
 export const PROTECTED_BRANCH_NAMES: readonly string[] = ["production", ...EARLIER_STEP_BRANCH_NAMES, "step-07", "step-07-dev"];
 
+/** The database Neon makes in every new project. */
+export const MAIN_DATABASE = "neondb";
+
 /** The empty branch every test branch is made from. Never migrated. */
 export const TEST_PARENT_BRANCH = "production";
 
@@ -183,15 +186,15 @@ export class NeonApi {
 		await this.request("DELETE", `/branches/${encodeURIComponent(current.id)}`);
 	}
 
-	/** The branch's first database and its owner role (neondb / neondb_owner by default). */
+	/** The branch's main database and its owner role. By name: a branch may hold a second database, in any order. */
 	async ownerDatabase(branchId: string): Promise<{ database: string; owner: string }> {
 		const { databases } = await this.request<{ databases: { name: string; owner_name: string }[] }>(
 			"GET",
 			`/branches/${encodeURIComponent(branchId)}/databases`,
 		);
-		const first = databases[0];
-		if (!first) throw new Error("This Neon branch has no database.");
-		return { database: first.name, owner: first.owner_name };
+		const main = databases.find((d) => d.name === MAIN_DATABASE);
+		if (!main) throw new Error(`This Neon branch has no database named "${MAIN_DATABASE}".`);
+		return { database: main.name, owner: main.owner_name };
 	}
 
 	/**

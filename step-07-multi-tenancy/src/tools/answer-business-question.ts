@@ -1,8 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { forTenant } from "../db/client.ts";
 import { answerQuestion, QUESTION_NAMES, QUESTIONS } from "../db/questions.ts";
-import type { TenantContext } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
@@ -30,7 +29,7 @@ const outputSchema = z.object({
  * Answers one of ten named questions. The name picks a query we wrote; dates
  * and the limit are passed as parameters. There is no way to send SQL.
  */
-export function registerAnswerBusinessQuestion(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerAnswerBusinessQuestion(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"answer_business_question",
 		{
@@ -49,7 +48,7 @@ export function registerAnswerBusinessQuestion(server: McpServer, ctx: TenantCon
 					const problem = periodProblem(from, to);
 					if (problem) return toolError(problem);
 
-					const answer = await forTenant(ctx, (db) => answerQuestion(db, question, { from, to, limit }));
+					const answer = await ctx.forTenant((db) => answerQuestion(db, question, { from, to, limit }));
 					const { meaning } = QUESTIONS[question];
 
 					let text: string;

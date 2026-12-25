@@ -1,8 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { forTenant } from "../db/client.ts";
 import { GROUPINGS, GROUPS, QUESTIONS, summarizeSales } from "../db/questions.ts";
-import type { TenantContext } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
@@ -27,7 +26,7 @@ const outputSchema = z.object({
 });
 
 /** Totals by month, product or customer, with the overall total beside them. */
-export function registerGetSalesSummary(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerGetSalesSummary(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"get_sales_summary",
 		{
@@ -46,7 +45,7 @@ export function registerGetSalesSummary(server: McpServer, ctx: TenantContext, r
 					const problem = periodProblem(from, to);
 					if (problem) return toolError(problem);
 
-					const summary = await forTenant(ctx, (db) => summarizeSales(db, groupBy, { from, to, limit }));
+					const summary = await ctx.forTenant((db) => summarizeSales(db, groupBy, { from, to, limit }));
 
 					let text: string;
 					if (summary.firstOrderDate === null) text = "This company has no orders yet, so there is nothing to summarize.";

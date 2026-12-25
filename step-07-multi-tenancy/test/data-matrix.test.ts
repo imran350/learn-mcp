@@ -3,9 +3,8 @@ import { Client } from "pg";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEMO_ORG, setCompany } from "../db/company.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
-import { forTenant } from "../src/db/client.ts";
 import { toolRunner } from "../src/tools/errors.ts";
-import { asOwner, threeCompanies } from "./companies.ts";
+import { asOwner, forShared, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, type Connection } from "./helpers.ts";
 import { allReads, each, TOOL_NAMES } from "./tool-calls.ts";
 
@@ -46,6 +45,9 @@ beforeAll(async () => {
 			    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = t.oid AND attname = 'org_id' AND NOT attisdropped) ORDER BY 1`,
 		);
 		tables = found.rows.map((r) => String(r.name));
+		// The matrix needs a row of the demo company's in every table, and the
+		// migrations give this one none: no row means the shared tier.
+		await client.query("INSERT INTO public.tenants (org_id, tier) VALUES ($1, 'shared'), ($2, 'shared') ON CONFLICT DO NOTHING", [DEMO_ORG, a.orgId]);
 		truth = new Map();
 		for (const table of tables) {
 			const { rows } = await client.query(`SELECT org_id, count(*)::int AS n FROM ${table} GROUP BY 1`);
@@ -83,7 +85,7 @@ async function attempt(client: Client, sql: string, params: unknown[]): Promise<
 
 describe("data matrix: every table", () => {
 	it("knows them all: only the migration list has no company", SLOW, async () => {
-		expect(tables).toHaveLength(10);
+		expect(tables).toHaveLength(11);
 		const { rows } = await asOwner((client) =>
 			client.query(
 				`SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
@@ -142,9 +144,9 @@ describe("data matrix: every table", () => {
 	});
 
 	it("holds for the Worker's own role too", SLOW, async () => {
-		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "staging.flat_sales"];
+		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "staging.flat_sales"];
 		await each([a, b, c], ({ orgId }) =>
-			forTenant({ orgId }, async (db) => {
+			forShared({ orgId }, async (db) => {
 				for (const table of readable) {
 					// No filter on purpose: only the policy is at work.
 					const rows = await db.catalogQuery(`SELECT org_id, count(*)::int AS n FROM ${table} GROUP BY 1`);
@@ -155,7 +157,7 @@ describe("data matrix: every table", () => {
 		);
 		const addForB = `INSERT INTO public.orders (org_id, customer_id, order_no, order_date)
 			SELECT $1, customer_id, 'X-1', '2026-01-01' FROM public.customers LIMIT 1`;
-		await expect(forTenant(a, (db) => db.catalogQuery(addForB, [b.orgId]), { write: true })).rejects.toThrow(/row-level security policy/);
+		await expect(forShared(a, (db) => db.catalogQuery(addForB, [b.orgId]), { write: true })).rejects.toThrow(/row-level security policy/);
 	});
 
 	it("keeps 200 alternating transactions on one connection apart", SLOW, async () => {
@@ -289,10 +291,10 @@ describe("data matrix: every tool", () => {
 	it("puts no row in the log or the reply when a query fails", SLOW, async () => {
 		const logged = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
 		let raw = "";
-		const run = toolRunner({ orgId: b.orgId, userId: b.userId, role: "admin", tier: "shared", clientId: "vitest", requestId: "matrix" });
+		const run = toolRunner({ orgId: b.orgId, userId: b.userId, clientId: "vitest", requestId: "matrix" });
 		const reply = await run("create_order", "Try again.", async () => {
 			try {
-				await forTenant(b, (db) => db.companyQuery("SELECT order_no::int FROM public.orders WHERE org_id = $1"));
+				await forShared(b, (db) => db.companyQuery("SELECT order_no::int FROM public.orders WHERE org_id = $1"));
 			} catch (error) {
 				raw = String(error);
 				throw error;

@@ -1,7 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { auth } from "../auth/index.ts";
-import { ROLES, type TenantContext, toRole } from "../tenant/context.ts";
+import { ROLES, toRole } from "../tenant/context.ts";
+import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
 
 // Better Auth's organization plugin caps a company at 100 members by default,
@@ -27,7 +28,7 @@ const outputSchema = z.object({
  * on every call, from the context built for this request, which read it from
  * D1 moments ago, so a demoted admin is refused on their next call.
  */
-export function registerListCompanyMembers(server: McpServer, ctx: TenantContext, run: RunTool): void {
+export function registerListCompanyMembers(server: McpServer, ctx: ToolContext, run: RunTool): void {
 	server.registerTool(
 		"list_company_members",
 		{

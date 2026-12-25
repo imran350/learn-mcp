@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { Caller } from "../auth/caller.ts";
 import { forTenant } from "../db/client.ts";
 import { GROUPINGS, GROUPS, QUESTIONS, summarizeSales } from "../db/questions.ts";
-import { toolError, withDbErrors } from "./errors.ts";
+import type { TenantContext } from "../tenant/context.ts";
+import { type RunTool, toolError } from "./errors.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
 const inputSchema = z
@@ -27,7 +27,7 @@ const outputSchema = z.object({
 });
 
 /** Totals by month, product or customer, with the overall total beside them. */
-export function registerGetSalesSummary(server: McpServer, caller: Caller): void {
+export function registerGetSalesSummary(server: McpServer, ctx: TenantContext, run: RunTool): void {
 	server.registerTool(
 		"get_sales_summary",
 		{
@@ -38,16 +38,15 @@ export function registerGetSalesSummary(server: McpServer, caller: Caller): void
 			outputSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
-		async ({ groupBy, from, to, limit }) => {
-			const problem = periodProblem(from, to);
-			if (problem) return toolError(problem);
-
-			return withDbErrors(
-				caller,
+		async ({ groupBy, from, to, limit }) =>
+			run(
 				"get_sales_summary",
 				"Nothing was changed. Try once more, then tell the user the sales database is unavailable.",
 				async () => {
-					const summary = await forTenant(caller, (db) => summarizeSales(db, groupBy, { from, to, limit }));
+					const problem = periodProblem(from, to);
+					if (problem) return toolError(problem);
+
+					const summary = await forTenant(ctx, (db) => summarizeSales(db, groupBy, { from, to, limit }));
 
 					let text: string;
 					if (summary.firstOrderDate === null) text = "This company has no orders yet, so there is nothing to summarize.";
@@ -63,7 +62,6 @@ export function registerGetSalesSummary(server: McpServer, caller: Caller): void
 					}
 					return { content: [{ type: "text", text }], structuredContent: { groupBy, ...summary } };
 				},
-			);
-		},
+			),
 	);
 }

@@ -103,7 +103,7 @@ describe("the log line for a dropped connection", () => {
 		expect(log.mock.calls).toEqual([]);
 	});
 
-	it("is written, with Postgres's code only, when the connection really drops", SLOW, async () => {
+	it("is written, with the company and Postgres's code only, when the connection really drops", SLOW, async () => {
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
 		const dropped = forTenant({ orgId: "org-a" }, async (db) => {
 			const [row] = await db.catalogQuery<{ pid: number }>("SELECT pg_backend_pid() AS pid");
@@ -114,7 +114,7 @@ describe("the log line for a dropped connection", () => {
 		});
 		await expect(dropped).rejects.toThrow(/not queryable/);
 		// 57P01: Postgres ended the connection.
-		expect(log).toHaveBeenCalledWith("Database connection dropped", { code: "57P01" });
+		expect(log).toHaveBeenCalledWith("Database connection dropped", { company: "org:org-a", code: "57P01" });
 	});
 });
 

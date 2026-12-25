@@ -1,8 +1,8 @@
 # Tenancy decision record
 
-How Stockroom's sales server keeps its customer companies (tenants) apart, and why. Written on 25 December 2026, before any step 07 code. Limits and prices were checked that day and can change.
+How Stockroom's sales server keeps its customer companies (tenants) apart, and why. Written on 25 December 2026, before any step 07 code, and updated as each instruction is built. Limits and prices were checked that day and can change.
 
-**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7.
+**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instruction 3 is built**, so every item marked (3) is done.
 
 ## Decision
 
@@ -95,11 +95,15 @@ A `tenants` table in the **shared Neon database**: company ID, tier, and the nam
 
 ### The tenant context
 
-Today each request builds a `Caller { userId, orgId, role, clientId }` in `src/auth/caller.ts`. The company comes from the verified token, and the role is read fresh from D1. That part is already right.
+`resolveTenant()` in `src/tenant/context.ts` builds one `TenantContext` per request, after the token is verified: `{ orgId, userId, role, tier }`, plus the app's client ID and a request ID for the logs. It can't be changed afterwards, and it is passed to everything below.
 
-Instruction 3 turns it into one `TenantContext`: `{ orgId, userId, role, tier }`, plus the app's client ID and a request ID for the logs. It is built once per request and passed to everything below. Until the `tenants` table exists (instruction 4), one function answers "shared" for every company.
+- **Company and user** come only from the verified token. A token speaks for one company for its whole life.
+- **Role** is read from D1's membership table on every request. No membership, or an unknown role, is refused with a 403.
+- **Tier** is "shared" for every company until instruction 4 adds the `tenants` table.
 
-The request ID is made by the server. It isn't `create_order`'s `requestId`, which comes from the AI app and stops duplicate orders. The code should give them different names.
+The request ID is made by the server. It isn't `create_order`'s `requestId`, which comes from the AI app and stops duplicate orders.
+
+Names are built in `src/tenant/names.ts`: `tenantKey(ctx, ...parts)`, `tenantObjectName(ctx)` and the `TenantEnvelope` type.
 
 ### Tools
 
@@ -107,14 +111,14 @@ None takes a company or user ID as input, and `test/data-matrix.test.ts` fails i
 
 | Tool | Company data it touches | Company comes from today | Plan |
 | --- | --- | --- | --- |
-| `describe_schema` | Neon: row counts, plus table definitions with no company data | `forTenant(caller)` | Pass the context. The router picks the database (3, 4) |
-| `list_orders` | Neon: orders, customers | `forTenant(caller)` | The same, and its cursor records the company and user (3) |
-| `get_sales_summary` | Neon: sales totals | `forTenant(caller)` | Pass the context (3, 4) |
-| `answer_business_question` | Neon: sales, customers, products | `forTenant(caller)` | Pass the context (3, 4) |
-| `compare_designs` | Neon: the old sheet and the sales tables | `forTenant(caller)` | Pass the context (3, 4) |
-| `create_order` | Neon: **writes** orders and lines, and stores the user's ID | `forTenant(caller)`, `caller.userId` | Pass the context (3, 4) |
-| `who_am_i` | D1: the user's email, the company's name | `caller` | Pass the context (3) |
-| `list_company_members` | D1: members' names and emails. Admins only | `caller.orgId`, `caller.role` | Pass the context (3) |
+| `describe_schema` | Neon: row counts, plus table definitions with no company data | `forTenant(ctx)` | Pass the context. The router picks the database (3, 4) |
+| `list_orders` | Neon: orders, customers | `forTenant(ctx)` | The same, and its cursor records the company and user (3) |
+| `get_sales_summary` | Neon: sales totals | `forTenant(ctx)` | Pass the context (3, 4) |
+| `answer_business_question` | Neon: sales, customers, products | `forTenant(ctx)` | Pass the context (3, 4) |
+| `compare_designs` | Neon: the old sheet and the sales tables | `forTenant(ctx)` | Pass the context (3, 4) |
+| `create_order` | Neon: **writes** orders and lines, and stores the user's ID | `forTenant(ctx)`, `ctx.userId` | Pass the context (3, 4) |
+| `who_am_i` | D1: the user's email, the company's name | `ctx` | Pass the context (3) |
+| `list_company_members` | D1: members' names and emails. Admins only | `ctx.orgId`, `ctx.role` | Pass the context (3) |
 
 Numbers in brackets are the README instruction that makes the change.
 
@@ -146,11 +150,12 @@ Numbers in brackets are the README instruction that makes the change.
 
 ### Logs
 
-| Log line | Names the company? | Plan |
-| --- | --- | --- |
-| "Tool failed" (`src/tools/errors.ts`) | Yes, with the tool and an error code | Replace with one line per tool call: company, user, app, tool, outcome, time taken and request ID (3) |
-| "Database connection dropped" (`src/db/client.ts`) | No | Add the company and request ID (3) |
-| "Closing the database connection failed" (`src/db/client.ts`) | No | The same (3) |
+| Log line | What it holds |
+| --- | --- |
+| "Tool call" (`src/call-log.ts`) | One per call: company, user, app, request ID, tool, outcome, time taken, and a code when there is one. The outcome is `ok`, `refused` or `failed` |
+| "Database connection dropped" and "Closing the database connection failed" (`src/db/client.ts`) | Company, request ID and an error code |
+
+Calls refused before a tool runs are logged too: a removed member, an unknown tool, or input the schema doesn't allow. Requests with no valid token aren't, because nobody is known yet.
 
 No log line may ever hold a token, a tool's input or result, SQL, or a row.
 
@@ -173,8 +178,8 @@ Durable Object names (step 11) come from `tenantObjectName(ctx)`. Queue messages
 
 | # | Gap | Risk today | Fix |
 | --- | --- | --- | --- |
-| 1 | A `list_orders` cursor doesn't record its company or user. The book's checklist says to refuse a cursor from another one | No leak: the company always comes from the token, so a foreign cursor only marks a place in your own list | Record both, and refuse a mismatch (3) |
-| 2 | Successful and refused calls aren't logged, and two error lines don't name the company | We couldn't tell which company a problem affected | One line per tool call (3) |
+| 1 | A `list_orders` cursor didn't record its company or user | There was no leak: the company always comes from the token | **Fixed (3).** It records both, and is refused for anyone else. It isn't signed, because editing it only moves you around your own list |
+| 2 | Successful and refused calls weren't logged, and two error lines didn't name the company | We couldn't tell which company a problem affected | **Fixed (3).** One line per tool call |
 | 3 | **Nobody could accept an invitation.** The server sends no email, so no address is ever verified, but only a verified email may accept | Invitations aren't built yet | Decide at instruction 5 how a test user's email gets verified |
 | 4 | By default, Better Auth's own accept route doesn't ask for a verified email with our kind of invitation ID | Someone could sign up with an address that isn't theirs and accept its invitation, if they had the invitation's ID | Turn on `requireEmailVerificationOnInvitation` (5) |
 | 5 | A removed member's refresh tokens and consent records stay in D1 | They are still refused on every call, because membership is checked each time | Delete both on removal (5) |

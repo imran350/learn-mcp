@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { Caller } from "../auth/caller.ts";
 import { forTenant } from "../db/client.ts";
 import { describeTables, TABLES, type TableName } from "../db/schema.ts";
-import { withDbErrors } from "./errors.ts";
+import type { TenantContext } from "../tenant/context.ts";
+import type { RunTool } from "./errors.ts";
 
 const outputSchema = z.object({
 	tables: z.array(
@@ -27,7 +27,7 @@ const outputSchema = z.object({
 });
 
 /** The design of the sales tables, read live from Postgres. Takes no input. */
-export function registerDescribeSchema(server: McpServer, caller: Caller): void {
+export function registerDescribeSchema(server: McpServer, ctx: TenantContext, run: RunTool): void {
 	server.registerTool(
 		"describe_schema",
 		{
@@ -39,8 +39,8 @@ export function registerDescribeSchema(server: McpServer, caller: Caller): void 
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async () =>
-			withDbErrors(caller, "describe_schema", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
-				const tables = await forTenant(caller, describeTables);
+			run("describe_schema", "Nothing was changed. Try once more, then tell the user the sales database is unavailable.", async () => {
+				const tables = await forTenant(ctx, describeTables);
 				const text = tables
 					.map((t) =>
 						[

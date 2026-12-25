@@ -14,7 +14,7 @@ import type { SqlClient } from "./migrate.ts";
  * this inside a transaction, so a company gets all of the data or none.
  */
 
-// The same shape as src/tenant.ts and the CHECK on customers.org_id.
+// The same shape as src/tenant/names.ts and the CHECK on customers.org_id.
 const ORG_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const TABLES = ["staging.flat_sales", "public.customers", "public.categories", "public.products", "public.orders", "public.order_items"] as const;

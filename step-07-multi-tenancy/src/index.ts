@@ -1,17 +1,19 @@
 import { requireMcpAuth } from "@better-auth/mcp";
 import { createMcpHandler } from "agents/mcp/server";
+import { auth, MCP_RESOURCE } from "./auth/index.ts";
+import { AUTH_BASE_PATH, CONSENT_PAGE, MCP_PATH, SALES_SCOPE, SELECT_COMPANY_PAGE, SIGN_IN_PAGE } from "./auth/options.ts";
 import {
-	callerFromAuthInfo,
 	isAccessToken,
 	notAnAccessTokenResponse,
 	rejectionResponse,
-	resolveCaller,
+	type RequestScope,
+	scopeFromAuthInfo,
 	toAuthInfo,
-} from "./auth/caller.ts";
-import { auth, MCP_RESOURCE } from "./auth/index.ts";
-import { AUTH_BASE_PATH, CONSENT_PAGE, MCP_PATH, SALES_SCOPE, SELECT_COMPANY_PAGE, SIGN_IN_PAGE } from "./auth/options.ts";
+} from "./auth/token.ts";
+import { logCall, logCallsNotRun, toolsAskedFor } from "./call-log.ts";
 import { renderConsent, renderSelectCompany, renderSignIn } from "./pages.ts";
 import { createServer } from "./server.ts";
+import { resolveTenant } from "./tenant/context.ts";
 
 // The one path MCP clients call. Shared with the auth config, so the token's
 // audience and the route below can't disagree.
@@ -20,8 +22,8 @@ const MCP_ROUTE = MCP_PATH;
 // The handler is created once, when the isolate starts. It holds only
 // configuration and the factory, never request data, so sharing it is safe.
 // It calls the factory for every request it answers on /mcp, and the factory
-// reads that request's caller from the verified auth info passed below.
-const mcpHandler = createMcpHandler(({ authInfo }) => createServer(callerFromAuthInfo(authInfo)), {
+// reads that request's tenant context from the verified auth info passed below.
+const mcpHandler = createMcpHandler(({ authInfo }) => createServer(scopeFromAuthInfo(authInfo)), {
 	route: MCP_ROUTE,
 });
 
@@ -29,6 +31,18 @@ const mcpHandler = createMcpHandler(({ authInfo }) => createServer(callerFromAut
 function bearerToken(request: Request): string {
 	const header = request.headers.get("Authorization") ?? "";
 	return header.replace(/^(Bearer|DPoP)\s+/i, "");
+}
+
+/**
+ * Runs `done` once the response is complete. A JSON response already is. Older
+ * clients get a stream, which is handed over before the tool has finished.
+ */
+function whenComplete(response: Response, done: () => void): Response {
+	if (!response.body || !response.headers.get("Content-Type")?.includes("text/event-stream")) {
+		done();
+		return response;
+	}
+	return new Response(response.body.pipeThrough(new TransformStream({ flush: done })), response);
 }
 
 // Every /mcp request (except CORS preflight) goes through requireMcpAuth first.
@@ -43,16 +57,24 @@ const protectedMcp = requireMcpAuth(
 	async (request, claims) => {
 		// Signature, issuer, audience, expiry and scope are verified. Also insist
 		// the token is an access token (typ at+jwt), not another JWT we signed.
-		if (!isAccessToken(bearerToken(request))) return notAnAccessTokenResponse(MCP_RESOURCE);
+		const token = bearerToken(request);
+		if (!isAccessToken(token)) return notAnAccessTokenResponse(MCP_RESOURCE);
+		const asked = await toolsAskedFor(request);
 
 		// The token is valid. Now: who is this, for which company, and what is
-		// their role right now? The role is looked up in D1 on every request.
-		const caller = await resolveCaller(claims);
-		if ("status" in caller) return rejectionResponse(caller);
+		// their role right now? Resolved once here, and used for the whole request.
+		const ctx = await resolveTenant(claims);
+		if ("status" in ctx) {
+			// One line even when no tool was asked for: a removed member's app
+			// usually starts by listing the tools.
+			for (const tool of asked.length > 0 ? asked : [undefined]) logCall(ctx.who, { tool, outcome: "refused", code: ctx.code });
+			return rejectionResponse(ctx);
+		}
 
-		return mcpHandler.fetch(request, {
-			authInfo: toAuthInfo(bearerToken(request), claims, caller, MCP_RESOURCE),
-		});
+		const scope: RequestScope = { ctx, ran: [] };
+		const response = await mcpHandler.fetch(request, { authInfo: toAuthInfo(token, claims, scope, MCP_RESOURCE) });
+		if (asked.length === 0) return response;
+		return whenComplete(response, () => logCallsNotRun(ctx, asked, scope.ran));
 	},
 	{ resource: MCP_RESOURCE, requiredScopes: [SALES_SCOPE] },
 );

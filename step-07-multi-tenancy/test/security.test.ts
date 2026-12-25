@@ -1,6 +1,6 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { isAccessToken } from "../src/auth/caller.ts";
+import { isAccessToken } from "../src/auth/token.ts";
 import { BASE, callMcp, connectNewUser, PROTOCOL_VERSION } from "./helpers.ts";
 
 // Fixes from the step 04 security review: token type, signed page requests,

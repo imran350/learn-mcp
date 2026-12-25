@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
 import { pgTypes } from "../../db/pg-types.ts";
-import type { Caller } from "../auth/caller.ts";
 import { errorCode } from "../error-code.ts";
+import type { TenantContext } from "../tenant/context.ts";
+import { tenantName } from "../tenant/names.ts";
 
 /**
  * The ONE place the Worker talks to Neon. Tools never import pg: they call
@@ -51,7 +52,7 @@ const QUERY_TIMEOUT_MS = 10_000;
  * everything it wrote is rolled back.
  */
 export async function forTenant<T>(
-	caller: Pick<Caller, "orgId">,
+	ctx: Pick<TenantContext, "orgId"> & Partial<Pick<TenantContext, "requestId">>,
 	run: (db: TenantDb) => Promise<T>,
 	{ write = false }: TenantOptions = {},
 ): Promise<T> {
@@ -70,8 +71,9 @@ export async function forTenant<T>(
 	// later, on every call. By then the work is committed or has already failed,
 	// so nothing is lost and it isn't logged.
 	let closing = false;
+	const logged = (error: unknown) => ({ company: tenantName(ctx), requestId: ctx.requestId, code: errorCode(error) });
 	client.on("error", (error) => {
-		if (!closing) console.error("Database connection dropped", { code: errorCode(error) });
+		if (!closing) console.error("Database connection dropped", logged(error));
 	});
 
 	const query = async <Row extends Record<string, unknown>>(sql: string, params: unknown[]) =>
@@ -83,15 +85,15 @@ export async function forTenant<T>(
 		try {
 			// A parameter, never pasted into the SQL. SET can't take one; set_config can.
 			await client.query("SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', $2, true)", [
-				caller.orgId,
+				ctx.orgId,
 				String(STATEMENT_TIMEOUT_MS),
 			]);
 			const result = await run({
-				orgId: caller.orgId,
+				orgId: ctx.orgId,
 				catalogQuery: (sql, params = []) => query(sql, params),
 				companyQuery: async (sql, params = []) => {
 					if (!/\borg_id = \$1(?!\d)/.test(sql)) throw new Error("A company query must filter on org_id = $1.");
-					return query(sql, [caller.orgId, ...params]);
+					return query(sql, [ctx.orgId, ...params]);
 				},
 			});
 			await client.query("COMMIT");
@@ -104,6 +106,6 @@ export async function forTenant<T>(
 		}
 	} finally {
 		closing = true;
-		await client.end().catch((error: unknown) => console.error("Closing the database connection failed", { code: errorCode(error) }));
+		await client.end().catch((error: unknown) => console.error("Closing the database connection failed", logged(error)));
 	}
 }

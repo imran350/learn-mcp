@@ -1,8 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { type Caller, ROLES, toRole } from "../auth/caller.ts";
 import { auth } from "../auth/index.ts";
-import { toolError, withDbErrors } from "./errors.ts";
+import { ROLES, type TenantContext, toRole } from "../tenant/context.ts";
+import { type RunTool, toolError } from "./errors.ts";
 
 // Better Auth's organization plugin caps a company at 100 members by default,
 // so one page always holds everyone.
@@ -24,33 +24,33 @@ const outputSchema = z.object({
  *
  * The company is the caller's (from the verified token), never an argument,
  * so even an admin can only list their own company. The role is checked here,
- * on every call, from the Caller built for this request, which read it from
+ * on every call, from the context built for this request, which read it from
  * D1 moments ago, so a demoted admin is refused on their next call.
  */
-export function registerListCompanyMembers(server: McpServer, caller: Caller): void {
+export function registerListCompanyMembers(server: McpServer, ctx: TenantContext, run: RunTool): void {
 	server.registerTool(
 		"list_company_members",
 		{
 			title: "List company members",
 			description:
 				"List everyone in the user's current Stockroom company with their name, email, role (member or admin) and when they joined. Only company admins may use this; for anyone else it returns a permission error, so don't retry it for a member. Use it when an admin asks who is in their company or who the admins are.",
-			inputSchema: z.object({}),
+			inputSchema: z.strictObject({}),
 			outputSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
-		async () => {
-			if (caller.role !== "admin") {
-				// A 403-style refusal the model can explain, not an exception.
-				return toolError(
-					"Forbidden (403): only company admins can list company members. You are a member of this company. Ask one of its admins if you need this list.",
-				);
-			}
+		async () =>
+			run("list_company_members", "Try again in a moment.", async () => {
+				if (ctx.role !== "admin") {
+					// A 403-style refusal the model can explain, not an exception.
+					return toolError(
+						"Forbidden (403): only company admins can list company members. You are a member of this company. Ask one of its admins if you need this list.",
+					);
+				}
 
-			return withDbErrors(caller, "list_company_members", "Try again in a moment.", async () => {
 				const { adapter } = await auth.$context;
 				const memberships = await adapter.findMany<{ userId: string; role: string; createdAt: Date | string }>({
 					model: "member",
-					where: [{ field: "organizationId", value: caller.orgId }],
+					where: [{ field: "organizationId", value: ctx.orgId }],
 					limit: MAX_MEMBERS,
 				});
 				const users = memberships.length
@@ -73,7 +73,6 @@ export function registerListCompanyMembers(server: McpServer, caller: Caller): v
 				const lines = members.map((m) => `- ${m.name} <${m.email}> (${m.role})`);
 				const text = `${members.length} member(s) in this company:\n${lines.join("\n")}`;
 				return { content: [{ type: "text", text }], structuredContent: { members } };
-			});
-		},
+			}),
 	);
 }

@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { Caller } from "../auth/caller.ts";
 import { forTenant } from "../db/client.ts";
 import { answerQuestion, QUESTION_NAMES, QUESTIONS } from "../db/questions.ts";
-import { toolError, withDbErrors } from "./errors.ts";
+import type { TenantContext } from "../tenant/context.ts";
+import { type RunTool, toolError } from "./errors.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
 const inputSchema = z
@@ -30,7 +30,7 @@ const outputSchema = z.object({
  * Answers one of ten named questions. The name picks a query we wrote; dates
  * and the limit are passed as parameters. There is no way to send SQL.
  */
-export function registerAnswerBusinessQuestion(server: McpServer, caller: Caller): void {
+export function registerAnswerBusinessQuestion(server: McpServer, ctx: TenantContext, run: RunTool): void {
 	server.registerTool(
 		"answer_business_question",
 		{
@@ -41,16 +41,15 @@ export function registerAnswerBusinessQuestion(server: McpServer, caller: Caller
 			outputSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
-		async ({ question, from, to, limit }) => {
-			const problem = periodProblem(from, to);
-			if (problem) return toolError(problem);
-
-			return withDbErrors(
-				caller,
+		async ({ question, from, to, limit }) =>
+			run(
 				"answer_business_question",
 				"Nothing was changed. Try once more, then tell the user the sales database is unavailable.",
 				async () => {
-					const answer = await forTenant(caller, (db) => answerQuestion(db, question, { from, to, limit }));
+					const problem = periodProblem(from, to);
+					if (problem) return toolError(problem);
+
+					const answer = await forTenant(ctx, (db) => answerQuestion(db, question, { from, to, limit }));
 					const { meaning } = QUESTIONS[question];
 
 					let text: string;
@@ -61,7 +60,6 @@ export function registerAnswerBusinessQuestion(server: McpServer, caller: Caller
 
 					return { content: [{ type: "text", text }], structuredContent: { question, meaning, ...answer } };
 				},
-			);
-		},
+			),
 	);
 }

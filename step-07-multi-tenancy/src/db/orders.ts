@@ -89,13 +89,17 @@ export async function listOrders(db: TenantDb, filters: OrderFilters, limit: num
 }
 
 /**
- * The cursor: the last order's date and number, and the filters they belong
- * to. It is only a bookmark, not a permission. The company always comes from
- * the token, so a cursor from another company just marks a place in your own
- * list. It leaves out order_id, which is counted across all companies and
- * would hint at how much the others sell.
+ * The cursor: the last order's date and number, the filters they belong to, and
+ * the company and user it was made for. list_orders refuses it for anyone else.
+ *
+ * It is a bookmark, not a permission, so it isn't signed: someone who edits it
+ * only moves around in their own list, because the company a query uses always
+ * comes from the token. It leaves out order_id, which is counted across all
+ * companies and would hint at how much the others sell.
  */
 const cursorSchema = z.strictObject({
+	orgId: z.string().min(1).max(128),
+	userId: z.string().min(1).max(128),
 	orderDate: z.iso.date(),
 	orderNo: z.string().min(1).max(200),
 	filters: z.strictObject({

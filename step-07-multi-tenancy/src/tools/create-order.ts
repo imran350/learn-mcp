@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { Caller } from "../auth/caller.ts";
 import { forTenant } from "../db/client.ts";
 import { createOrder } from "../db/create-order.ts";
-import { toolError, withDbErrors } from "./errors.ts";
+import type { TenantContext } from "../tenant/context.ts";
+import { type RunTool, toolError } from "./errors.ts";
 import { asTable } from "./shared.ts";
 
 const EARLIEST_DATE = "2000-01-01";
@@ -54,10 +54,10 @@ const outputSchema = z.object({
 
 /**
  * The one tool that writes. Members and admins may both use it: any role other
- * than those two was already refused by resolveCaller, which reads the role
+ * than those two was already refused by resolveTenant, which reads the role
  * fresh from D1 on every request.
  */
-export function registerCreateOrder(server: McpServer, caller: Caller): void {
+export function registerCreateOrder(server: McpServer, ctx: TenantContext, run: RunTool): void {
 	server.registerTool(
 		"create_order",
 		{
@@ -70,21 +70,20 @@ export function registerCreateOrder(server: McpServer, caller: Caller): void {
 			// Idempotent: the same requestId has no further effect.
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
-		async (asked) => {
-			if (asked.orderDate) {
-				// Somewhere it is already tomorrow, so allow one day ahead of UTC.
-				const latest = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-				if (asked.orderDate < EARLIEST_DATE || asked.orderDate > latest) {
-					return toolError(`orderDate must be between ${EARLIEST_DATE} and ${latest}. Nothing was saved. Check the date with the user.`);
-				}
-			}
-
-			return withDbErrors(
-				caller,
+		async (asked) =>
+			run(
 				"create_order",
 				"The order may or may not have been saved. Call create_order again with the same requestId and the same details: it can't make a duplicate. If it fails again, tell the user, and check list_orders before trying later.",
 				async () => {
-					const result = await forTenant(caller, (db) => createOrder(db, caller.userId, asked), { write: true });
+					if (asked.orderDate) {
+						// Somewhere it is already tomorrow, so allow one day ahead of UTC.
+						const latest = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+						if (asked.orderDate < EARLIEST_DATE || asked.orderDate > latest) {
+							return toolError(`orderDate must be between ${EARLIEST_DATE} and ${latest}. Nothing was saved. Check the date with the user.`);
+						}
+					}
+
+					const result = await forTenant(ctx, (db) => createOrder(db, ctx.userId, asked), { write: true });
 					if ("problem" in result) return toolError(`No order was created. ${result.problem}`);
 
 					const { created, order } = result;
@@ -95,7 +94,6 @@ export function registerCreateOrder(server: McpServer, caller: Caller): void {
 					].join("\n");
 					return { content: [{ type: "text", text }], structuredContent: { created, order } };
 				},
-			);
-		},
+			),
 	);
 }

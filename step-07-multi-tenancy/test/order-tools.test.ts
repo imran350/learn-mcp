@@ -1,9 +1,10 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
 import { beforeAll, describe, expect, it } from "vitest";
-import { decodeCursor, encodeCursor } from "../src/db/orders.ts";
+import { auth } from "../src/auth/index.ts";
+import { type Cursor, decodeCursor, encodeCursor } from "../src/db/orders.ts";
 import { B, threeCompanies } from "./companies.ts";
-import { callTool, type Connection, type ToolResult } from "./helpers.ts";
+import { callTool, connect, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
 
 // list_orders and get_sales_summary, called over MCP with real tokens, as the
 // three companies in companies.ts.
@@ -131,24 +132,47 @@ describe("list_orders", () => {
 		}
 	});
 
-	it("never shows another company's orders, even with that company's cursor", SLOW, async () => {
+	it("never shows another company's orders", SLOW, async () => {
 		expect(await list(c)).toMatchObject({ orders: [], matchingOrders: 0, matchingTotal: 0 });
 		expect((await list(b, { customer: "al-noor" })).orders).toEqual([]);
 		expect(JSON.stringify(await list(a, { limit: 50 }))).not.toContain(B);
+	});
 
-		const fromA = (await list(a, { limit: 1 })).nextCursor;
-		// A's bookmark (its newest order, in December) only marks a place in B's own list.
-		expect((await list(b, { cursor: fromA })).orders).toEqual([SECOND, FIRST]);
+	it("refuses a cursor made for another company or another user", SLOW, async () => {
+		const cursor = (await list(a, { limit: 1 })).nextCursor;
+		// Someone else in A, and someone from A who is also in B.
+		const person = await connectNewUser();
+		await auth.api.addMember({ body: { userId: person.userId, organizationId: a.orgId, role: "member" } });
+		await auth.api.addMember({ body: { userId: a.userId, organizationId: b.orgId, role: "member" } });
+		const colleague = await connect({ signInAs: person, pickCompany: a.orgId });
+		const aInB = await connect({ signInAs: a, pickCompany: b.orgId });
+
+		const replies = await Promise.all([b, colleague, aInB].map((who) => callTool(who.token, "list_orders", { cursor })));
+		for (const reply of replies) {
+			expect(reply.isError).toBe(true);
+			expect(reply.structuredContent).toBeUndefined();
+			expect(reply.content[0]?.text).toContain("different connection");
+		}
+		// Reconnecting to the same company is the same person: their cursor still works.
+		const again = await connect({ signInAs: a, pickCompany: a.orgId });
+		expect((await list(again, { limit: 1, cursor })).orders).toEqual((await list(a, { limit: 1, cursor })).orders);
+	});
+
+	it("gives an edited cursor no more than a place in the caller's own list", SLOW, async () => {
+		const fromA = decodeCursor((await list(a, { limit: 1 })).nextCursor ?? "") as Cursor;
+		// A's newest order is in December, so the place is before all of B's orders.
+		const edited = encodeCursor({ ...fromA, orgId: b.orgId, userId: b.userId });
+		expect((await list(b, { cursor: edited })).orders).toEqual([SECOND, FIRST]);
 	});
 
 	it("puts no internal order ID in the cursor or the answer", SLOW, async () => {
 		const page = await list(a, { limit: 1 });
-		expect(Object.keys(decodeCursor(page.nextCursor ?? "") ?? {}).sort()).toEqual(["filters", "orderDate", "orderNo"]);
+		expect(Object.keys(decodeCursor(page.nextCursor ?? "") ?? {}).sort()).toEqual(["filters", "orderDate", "orderNo", "orgId", "userId"]);
 		expect(Object.keys(page.orders[0] ?? {}).sort()).toEqual(["city", "customer", "lines", "orderDate", "orderNo", "total"]);
 	});
 
 	it("keeps names in any script intact in the cursor", () => {
-		const cursor = { orderDate: "2026-01-01", orderNo: "SO-1", filters: { customer: "النور 🛒" } };
+		const cursor = { orgId: "org-a", userId: "user-1", orderDate: "2026-01-01", orderNo: "SO-1", filters: { customer: "النور 🛒" } };
 		expect(decodeCursor(encodeCursor(cursor))).toEqual(cursor);
 	});
 

@@ -1,3 +1,4 @@
+import { tenantKey } from "../tenant/names.ts";
 import type { TenantDb } from "./client.ts";
 
 /**
@@ -182,7 +183,7 @@ export async function createOrder(db: TenantDb, userId: string, asked: NewOrder)
 	// two calls at once can't take the same number. Other companies aren't held
 	// up. It comes after the lookups to keep the wait short, and must be its own
 	// query: a query sees only what was saved before it started.
-	await db.catalogQuery("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`orders:${db.orgId}`]);
+	await db.catalogQuery("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [tenantKey(db, "new-order")]);
 
 	const orderDate = asked.orderDate ?? new Date().toISOString().slice(0, 10);
 	const [order] = await db.companyQuery<{ id: string }>(INSERT_ORDER_SQL, [customer.id, orderDate, userId, asked.requestId]);

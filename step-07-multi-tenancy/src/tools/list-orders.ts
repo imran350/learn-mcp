@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { Caller } from "../auth/caller.ts";
 import { forTenant } from "../db/client.ts";
 import { decodeCursor, encodeCursor, listOrders, type OrderFilters } from "../db/orders.ts";
-import { toolError, withDbErrors } from "./errors.ts";
+import type { TenantContext } from "../tenant/context.ts";
+import { type RunTool, toolError } from "./errors.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
 const nameFilter = z.string().trim().min(1).max(80).optional();
@@ -48,7 +48,7 @@ function filtersFor(asked: OrderFilters, fromCursor?: OrderFilters): OrderFilter
 }
 
 /** One page of orders, newest first. Only headers and totals, to stay small. */
-export function registerListOrders(server: McpServer, caller: Caller): void {
+export function registerListOrders(server: McpServer, ctx: TenantContext, run: RunTool): void {
 	server.registerTool(
 		"list_orders",
 		{
@@ -59,25 +59,28 @@ export function registerListOrders(server: McpServer, caller: Caller): void {
 			outputSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
-		async ({ limit, cursor, ...asked }) => {
-			const after = cursor === undefined ? undefined : decodeCursor(cursor);
-			if (cursor !== undefined && !after) {
-				return toolError("That cursor isn't valid. Copy nextCursor exactly as list_orders returned it, or leave cursor out to start at the first page.");
-			}
-			const filters = filtersFor(asked, after?.filters);
-			if (filters === "changed") {
-				return toolError("The filters changed since that cursor was made. Leave cursor out to start a new list, or repeat the same filters.");
-			}
-			const problem = periodProblem(filters.from, filters.to);
-			if (problem) return toolError(problem);
-
-			return withDbErrors(
-				caller,
+		async ({ limit, cursor, ...asked }) =>
+			run(
 				"list_orders",
 				"Nothing was changed. Try once more, then tell the user the sales database is unavailable.",
 				async () => {
-					const page = await forTenant(caller, (db) => listOrders(db, filters, limit, after));
-					const nextCursor = page.next ? encodeCursor({ ...page.next, filters }) : null;
+					const after = cursor === undefined ? undefined : decodeCursor(cursor);
+					if (cursor !== undefined && !after) {
+						return toolError("That cursor isn't valid. Copy nextCursor exactly as list_orders returned it, or leave cursor out to start at the first page.");
+					}
+					// Doesn't say which of the two differs, or whose cursor it is.
+					if (after && (after.orgId !== ctx.orgId || after.userId !== ctx.userId)) {
+						return toolError("That cursor was made for a different connection, so it can't be used here. Leave cursor out to start at the first page.");
+					}
+					const filters = filtersFor(asked, after?.filters);
+					if (filters === "changed") {
+						return toolError("The filters changed since that cursor was made. Leave cursor out to start a new list, or repeat the same filters.");
+					}
+					const problem = periodProblem(filters.from, filters.to);
+					if (problem) return toolError(problem);
+
+					const page = await forTenant(ctx, (db) => listOrders(db, filters, limit, after));
+					const nextCursor = page.next ? encodeCursor({ orgId: ctx.orgId, userId: ctx.userId, ...page.next, filters }) : null;
 
 					let text: string;
 					if (page.matchingOrders === 0) text = "No orders match. Try a wider period, or part of the name.";
@@ -90,7 +93,6 @@ export function registerListOrders(server: McpServer, caller: Caller): void {
 					const { orders, matchingOrders, matchingTotal } = page;
 					return { content: [{ type: "text", text }], structuredContent: { orders, nextCursor, matchingOrders, matchingTotal } };
 				},
-			);
-		},
+			),
 	);
 }

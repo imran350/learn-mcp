@@ -2,7 +2,7 @@
 
 How Stockroom's sales server keeps its customer companies (tenants) apart, and why. Written on 25 December 2026, before any step 07 code, and updated as each instruction is built. Limits and prices were checked that day and can change.
 
-**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instructions 3, 4 and 5 are built**, so every item marked (3), (4) or (5) is done. Nothing is deployed yet, and no real company is on the enterprise tier yet.
+**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instructions 3, 4, 5 and 7 are done**, so every item marked (3), (4) or (5) is built, and [Test results](#test-results) has the attacks we tried. Instruction 6, single sign-on, is optional and isn't built. Nothing is deployed yet, and no real company is on the enterprise tier yet.
 
 ## Decision
 
@@ -138,7 +138,7 @@ An admin tool answers anyone else with "Forbidden (403)". The role is read from 
 
 | Place | Today | Plan |
 | --- | --- | --- |
-| Resources | None | Any added later get the context. Their addresses never name a company |
+| Resources | None | Any added later get the context. Their addresses never name a company. `test/tenancy/` fails until it has attacks for them |
 | Prompts | None | The same |
 | Workers KV | A copy of each company's settings, under `org:<orgId>:settings`, deleted on every update | **Done (5).** See below |
 
@@ -234,7 +234,53 @@ Durable Object names (step 11) come from `tenantObjectName(ctx)`. Queue messages
 
 ## Test results
 
-Filled in at instruction 7, when `test/tenancy/` runs with one shared and one enterprise company.
+Run on 26 December 2026 with `npm test`. **Every attempt failed, in both directions, and no leak was found.** To run only this suite and print the counts below: `npx vitest run test/tenancy/ --reporter=verbose`.
+
+`test/tenancy/cross-tenant.test.ts` has two companies, one on each tier. Each attacks the other, through the real server with real sign-ins.
+
+**The attacks could have worked.** The two companies' data is in different databases, so most attacks would fail for that reason alone. So the suite also puts a copy of each company's rows in the other's database, as a bad migration might. Only the company filters and RLS then hide them.
+
+### What was tried
+
+460 attempts in each direction, 920 in all:
+
+| Attempt | Each way | Result |
+| --- | --- | --- |
+| All 13 tools, used normally | 30 | Nothing of the other company's, and no row from the wrong database |
+| The other company's IDs added to each tool's input | 130 (13 calls, 10 fields each) | Every call refused, naming every added field |
+| The other company's names, order numbers, emails and IDs, in every text field | 154 | The same answer as for a made-up one, so it doesn't confirm that they exist |
+| Its `list_orders` cursor, as it is or edited | 5 | Refused. One edited to look like our own shows only our own orders |
+| The request ID and details of its orders in `create_order` | 2 | "No customer has the name" |
+| The real IDs of its orders and customers, in SQL sent as the Worker's own role | 10 | Reads find nothing. Writes are refused by RLS, a foreign key or a missing permission |
+| Every company filter removed from the tools' SQL | 30 | RLS alone gives exactly the normal replies |
+| The settings cache | 20 | The tools use only our own key |
+| Resources and prompts, by guessed address | 15 | The server has none |
+| Switching to a company the user isn't in: in the picker, session, token, a refresh, a header, the URL or `_meta` | 15 | Refused or ignored |
+| After removal: all 13 tools, the old refresh token, invitation, cursor and request ID | 49 | 403 on every call, and nothing else works |
+
+- **No tool takes an order ID**, so the suite tries order numbers in the text fields and the real IDs in SQL. Every tool has its own list of fields to attack, and the typecheck fails if a new tool doesn't have one.
+- **Nothing of the victim's changed.** Before and after the attempts that could write, the suite compares all of that company's rows in both databases, its members, invitations and connections, and its cached settings.
+- **The filters were really gone.** With RLS switched off as well, the same queries do show the other company's rows.
+
+### Would it notice a real leak?
+
+Seven bugs were planted one at a time, in memory only. All seven were caught:
+
+| Planted bug | What caught it |
+| --- | --- |
+| RLS switched off on the orders table | The order IDs in SQL, and the removed filters |
+| The membership check skipped | The calls after removal |
+| The settings key without the company | One company saw the other's sales threshold |
+| Removal without its company filter | It removed the other company's admin |
+| The cursor's owner check removed | The other company's cursor was accepted |
+| The router always choosing the shared database | The enterprise company saw rows from the wrong database |
+| One company filter missing in `compare_designs` | **Not this suite.** RLS hid it, and `test/query-check.test.ts` caught it |
+
+### What this doesn't prove
+
+- **The two Neon projects are really separate.** In the tests, both databases are on one test branch. Instruction 8 checks the deployed server.
+- **How KV behaves between locations.** The tests' KV has no delay. See "Company settings" for what the delay can do.
+- **That every query has its company filter.** RLS hides a missing one from this suite, so `query-check` must keep passing too.
 
 ## Sources
 

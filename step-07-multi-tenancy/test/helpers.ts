@@ -114,7 +114,12 @@ export interface ConnectOptions {
 	signInAs?: { email: string; password: string };
 	/** The company to choose if /select-company appears. */
 	pickCompany?: string;
+	/** What to do on /select-company instead, for a test that tries to choose a company it shouldn't. */
+	choose?: (post: Post) => Promise<void>;
 }
+
+/** Posts JSON to the server from the signed-in browser. */
+type Post = (path: string, body: unknown) => Promise<Response>;
 
 const TEST_PASSWORD = "correct-horse-battery";
 let userCounter = 0;
@@ -139,8 +144,8 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 	const { verifier, challenge } = await pkce();
 	const jar = new CookieJar();
 	const address = newAddress();
-	const post = (path: string, body: unknown) =>
-		call(path, {
+	const post: Post = async (path, body) => {
+		const response = await call(path, {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
@@ -151,10 +156,12 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 			},
 			body: JSON.stringify(body),
 		});
-	/** Posts, keeps cookies, and returns the next URL Better Auth sends us to. */
+		jar.store(response);
+		return response;
+	};
+	/** Posts, and returns the next URL Better Auth sends us to. */
 	const step = async (path: string, body: unknown): Promise<string> => {
 		const response = await post(path, body);
-		jar.store(response);
 		expect(response.status, `${path} failed`).toBe(200);
 		return ((await response.json()) as { url: string }).url;
 	};
@@ -194,11 +201,13 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 		const page = await call(next, { headers: { Cookie: jar.header() } });
 		expect(page.status).toBe(200);
 		pickerHtml = await page.text();
-		expect(options.pickCompany, "the picker appeared but no company was chosen").toBeTypeOf("string");
-		const setActive = await post("/api/auth/organization/set-active", { organizationId: options.pickCompany });
-		jar.store(setActive);
-		expect(setActive.status).toBe(200);
+		if (options.choose) await options.choose(post);
+		else {
+			expect(options.pickCompany, "the picker appeared but no company was chosen").toBeTypeOf("string");
+			expect((await post("/api/auth/organization/set-active", { organizationId: options.pickCompany })).status).toBe(200);
+		}
 		next = await step("/api/auth/oauth2/continue", { postLogin: true, oauth_query: signedQuery(next) });
+		if (new URL(next, BASE).pathname === "/select-company") throw new Error("Still asked to choose a company.");
 	}
 	// Consent is remembered per app, user and company: a repeat connection to
 	// the same company goes straight back to the app with a code.
@@ -245,12 +254,12 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 	};
 }
 
-/** Swaps a refresh token for new tokens, as Claude does when the access token runs out. */
-export async function refresh(refreshToken: string | undefined): Promise<{ status: number; body: Record<string, string> }> {
+/** Swaps a refresh token for new tokens, as Claude does when the access token runs out. `extra` adds form fields. */
+export async function refresh(refreshToken: string | undefined, extra: Record<string, string> = {}): Promise<{ status: number; body: Record<string, string> }> {
 	const response = await call("/api/auth/oauth2/token", {
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded", ...newAddress() },
-		body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken ?? "", client_id: await testClient(), resource: `${BASE}/mcp` }),
+		body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken ?? "", client_id: await testClient(), resource: `${BASE}/mcp`, ...extra }),
 	});
 	return { status: response.status, body: await response.json() };
 }
@@ -284,12 +293,21 @@ export function decodeClaims(token: string): Record<string, unknown> {
 	return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
 }
 
+/** Things a caller can add to a request, for a test that tries to pass the server a company that way. */
+export interface Extras {
+	headers?: Record<string, string>;
+	/** Added to the URL, such as "?org_id=...". */
+	query?: string;
+	meta?: Record<string, unknown>;
+}
+
 /** Sends one stateless MCP request to /mcp, the way a 2026-07-28 client does. */
 export function callMcp(
 	token: string | undefined,
 	id: number,
 	method: string,
 	params: Record<string, unknown>,
+	extras: Extras = {},
 ): Promise<Response> {
 	const headers: Record<string, string> = {
 		// Real clients always send Host. The handler checks it (to block DNS
@@ -308,9 +326,9 @@ export function callMcp(
 	if (typeof params.name === "string") headers["Mcp-Name"] = params.name;
 	else if (typeof params.uri === "string") headers["Mcp-Name"] = params.uri;
 
-	return call("/mcp", {
+	return call(`/mcp${extras.query ?? ""}`, {
 		method: "POST",
-		headers,
+		headers: { ...extras.headers, ...headers },
 		body: JSON.stringify({
 			jsonrpc: "2.0",
 			id,
@@ -322,6 +340,7 @@ export function callMcp(
 					"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
 					"io.modelcontextprotocol/clientCapabilities": {},
 					"io.modelcontextprotocol/clientInfo": { name: "vitest", version: "0" },
+					...extras.meta,
 				},
 			},
 		}),

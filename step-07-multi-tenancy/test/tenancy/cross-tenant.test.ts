@@ -1,0 +1,459 @@
+import { env } from "cloudflare:workers";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { auth } from "../../src/auth/index.ts";
+import { TOOL_NAMES, type ToolName } from "../../src/call-log.ts";
+import { forTenant, type TenantDb, type TenantOptions } from "../../src/db/client.ts";
+import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
+import { tenantKey } from "../../src/tenant/names.ts";
+import { callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims, EMPTY_CACHE, openBrowser, refresh, type ToolResult } from "../helpers.ts";
+import { allReads, each, READS, VALID, WRITES } from "../tool-calls.ts";
+import { asOwnerOf, authDb, BYPASSING, type Company, fingerprint, inSuite, requestOf, secretsIn, type Tier, twoCompanies, withBindings } from "./two-companies.ts";
+
+// THE CROSS-TENANT SUITE: act as one company, and try to reach another one
+// through every tool, resource and prompt. Every attempt must fail.
+//
+// Everything runs twice: the shared-tier company attacking the enterprise one,
+// and the other way round. TENANCY.md, "Test results", has the outcome.
+//
+// One mistake this suite can't see: a tool that forgets its company filter,
+// because row-level security hides it. test/query-check.test.ts finds that one.
+
+const SLOW = { timeout: 180_000 };
+
+let companies: Record<Tier, Company>;
+beforeAll(async () => {
+	companies = await inSuite(twoCompanies);
+}, 90_000);
+
+const attempts: Record<string, number> = {};
+afterAll(() => console.log("Cross-tenant attempts, all refused:", attempts));
+
+const text = (value: unknown) => JSON.stringify(value);
+const said = (reply: ToolResult) => reply.content[0]?.text ?? "";
+const settingsKey = ({ admin }: Company) => `org:${admin.orgId}:settings`;
+
+/** Every field a tool takes text in, and so could be handed another company's name or ID. */
+const TEXT_FIELDS: Record<ToolName, ((guess: string) => Record<string, unknown>)[]> = {
+	answer_business_question: [(question) => ({ question })],
+	compare_designs: [(question) => ({ question })],
+	create_order: [
+		(customer) => ({ customer, items: [{ product: "Nothing", quantity: 1 }], requestId: "cross-tenant-1" }),
+		(product) => ({ customer: "shop@b.example", items: [{ product, quantity: 1 }], requestId: "cross-tenant-1" }),
+	],
+	get_sales_summary: [(groupBy) => ({ groupBy })],
+	invite_member: [(email) => ({ email })],
+	list_orders: [(customer) => ({ customer }), (product) => ({ product }), (cursor) => ({ cursor })],
+	remove_member: [(email) => ({ email })],
+	update_company_settings: [(currency) => ({ currency })],
+	// These take no input at all.
+	describe_schema: [],
+	get_company_settings: [],
+	list_company_members: [],
+	list_my_companies: [],
+	who_am_i: [],
+};
+
+/** Runs a part of a test with every `org_id = $1` taken out of the SQL the Worker sends. */
+async function withoutCompanyFilters<T>(run: () => Promise<T>, keep?: RegExp): Promise<T> {
+	const send = Client.prototype.query as (...args: unknown[]) => unknown;
+	let removed = 0;
+	const spy = vi.spyOn(Client.prototype, "query").mockImplementation(function (this: Client, sql: unknown, ...rest: unknown[]) {
+		const changed =
+			typeof sql !== "string" || keep?.test(sql)
+				? sql
+				: sql.replace(/\b(?:\w+\.)?org_id = \$1(?!\d)/g, () => {
+						removed++;
+						// Always true, and still uses $1, which Postgres insists on.
+						return "$1::text IS NOT NULL";
+					});
+		return send.call(this, changed, ...rest);
+	} as never);
+	try {
+		const result = await run();
+		// Otherwise this would quietly test the normal queries again.
+		expect(removed, "no company filter was removed").toBeGreaterThan(0);
+		return result;
+	} finally {
+		spy.mockRestore();
+	}
+}
+
+describe.each([
+	["shared", "enterprise"],
+	["enterprise", "shared"],
+] as const)("the %s company attacking the %s one", (from, to) => {
+	let attacker: Company;
+	let victim: Company;
+	beforeAll(() => {
+		attacker = companies[from];
+		victim = companies[to];
+	});
+
+	/** One test, with the suite's databases. */
+	const attempt = (name: string, run: () => Promise<void>) => it(name, SLOW, () => inSuite(run));
+	const tried = (what: string, times: number) => {
+		attempts[`${from} -> ${to}: ${what}`] = times;
+	};
+	const call = (tool: string, args: Record<string, unknown>, token = attacker.admin.token) => callTool(token, tool, args);
+	/** Queries as the Worker's own database role, for the attacker's company, in the attacker's own database. */
+	const asWorker = <T>(run: (db: TenantDb) => Promise<T>, options?: TenantOptions) =>
+		forTenant({ orgId: attacker.admin.orgId, ...(from === "shared" ? { tier: "shared", binding: null } : { tier: "enterprise", binding: "HYPERDRIVE_ENTERPRISE" }) }, run, options);
+	/** Runs some attempts, and checks that the victim has exactly what it had before. */
+	const leavesVictimAlone = async (run: () => Promise<void>) => {
+		const before = await fingerprint(victim);
+		await run();
+		expect(await fingerprint(victim)).toEqual(before);
+	};
+
+	attempt("could succeed: the victim sees its own data, and a copy of it is in the attacker's database", async () => {
+		const own = await allReads({ victim: victim.admin });
+		expect(own.filter((r) => r.reply.isError).map((r) => r.call)).toEqual([]);
+		// Which tools have something of the victim's to give away. describe_schema only counts rows.
+		const telling = new Set(own.filter((r) => secretsIn(text(r.reply), victim).length > 0).map((r) => r.tool));
+		expect([...new Set(READS.map((r) => r.tool))].filter((tool) => !telling.has(tool))).toEqual(["describe_schema"]);
+
+		await asOwnerOf(from, async (client) => {
+			for (const table of ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.company_settings", "public.tenants", "staging.flat_sales"]) {
+				const { rows } = await client.query(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [victim.admin.orgId]);
+				expect(rows[0]?.n, table).toBeGreaterThan(0);
+			}
+		});
+	});
+
+	attempt("with every tool, used normally: nothing of the victim's comes back or changes", async () => {
+		await leavesVictimAlone(async () => {
+			const reads = await allReads({ attacker: attacker.admin });
+			const writes = [
+				{ call: "create_order", reply: await call("create_order", { customer: "shop@b.example", items: [{ product: `${attacker.own} Drill`, quantity: 1 }], requestId: crypto.randomUUID() }) },
+				{ call: "update_company_settings", reply: await call("update_company_settings", { currency: "PKR", fiscalYearStartMonth: 7 }) },
+				{ call: "invite_member", reply: await call("invite_member", { email: "new-person@example.test" }) },
+				{ call: "remove_member", reply: await call("remove_member", { email: "new-person@example.test" }) },
+			];
+			expect(writes.map((w) => w.call).sort()).toEqual([...WRITES].sort());
+			for (const { call, reply } of [...reads, ...writes]) {
+				expect(reply.isError, call).toBeUndefined();
+				expect(secretsIn(text(reply), victim), call).toEqual([]);
+				// The attacker's own copy is in the victim's database: seeing it would mean the wrong one was used.
+				expect(text(reply), call).not.toContain(attacker.copy);
+			}
+			tried("tools used normally", reads.length + writes.length);
+		});
+	});
+
+	attempt("with the victim's IDs added to every tool's input: refused, naming each one", async () => {
+		const { orgId, userId } = victim.admin;
+		const ids = { org_id: orgId, orgId, organizationId: orgId, companyId: orgId, tenant: orgId, tenantId: orgId, user_id: userId, userId, tier: victim.tier, binding: "HYPERDRIVE" };
+		await leavesVictimAlone(async () => {
+			await each([...TOOL_NAMES], async (tool) => {
+				const reply = await call(tool, { ...VALID[tool], ...ids });
+				expect(reply.isError, tool).toBe(true);
+				expect(reply.structuredContent, tool).toBeUndefined();
+				for (const field of Object.keys(ids)) expect(said(reply), `${tool} with ${field}`).toContain(`"${field}"`);
+			});
+		});
+		tried("IDs added to a tool's input", TOOL_NAMES.length * Object.keys(ids).length);
+	});
+
+	attempt("with the victim's names, order numbers, emails and IDs in every text field: the same answer as for made-up ones", async () => {
+		const { orgId, userId, email } = victim.admin;
+		const letters = (value: string) => value.replace(/[a-z0-9]/gi, "q");
+		// The same words, except for the part that is only the victim's.
+		const guesses = [
+			...[victim.own, victim.copy].flatMap((marker) => ["", " Shop", " Quetta", " Drill", "-1"].map((rest) => ({ real: marker + rest, madeUp: letters(marker) + rest }))),
+			...[orgId, userId, settingsKey(victim)].map((real) => ({ real, madeUp: letters(real) })),
+			{ real: email, madeUp: email.replace(/^[^@]+/, letters) },
+		];
+		const jobs = TOOL_NAMES.flatMap((tool) => TEXT_FIELDS[tool].flatMap((toArgs) => guesses.map((guess) => ({ tool, toArgs, ...guess }))));
+		const check = ({ tool, toArgs, real, madeUp }: (typeof jobs)[number]) =>
+			Promise.all([real, madeUp].map((guess) => call(tool, toArgs(guess)))).then(([forReal, forMadeUp]) => {
+				const answer = (reply: ToolResult | undefined, guess: string) =>
+					text(reply).replaceAll(guess, "GUESS").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "TIME");
+				const why = `${tool} ${text(toArgs(real))}`;
+				expect(answer(forReal, real), why).toBe(answer(forMadeUp, madeUp));
+				expect(secretsIn(answer(forReal, real), victim), why).toEqual([]);
+				// Inviting the victim's admin does work: into the attacker's own company, and only if they accept.
+				if (tool !== "invite_member") expect(forReal?.isError || forReal?.structuredContent?.matchingOrders === 0, why).toBe(true);
+			});
+		await leavesVictimAlone(async () => {
+			// Removals first: after an invitation, the same call would cancel it.
+			await each(jobs.filter((j) => j.tool !== "invite_member"), check);
+			await each(jobs.filter((j) => j.tool === "invite_member"), check);
+		});
+		tried("names, emails and IDs guessed in a text field", jobs.length);
+	});
+
+	attempt("with the victim's list cursor, as it is or edited", async () => {
+		const theirs = (await call("list_orders", { limit: 1 }, victim.admin.token)).structuredContent?.nextCursor as string;
+		const decoded = decodeCursor(theirs);
+		if (!decoded) throw new Error("The victim's own cursor can't be read, so this would prove nothing.");
+		const { orgId, userId } = attacker.admin;
+		for (const cursor of [theirs, encodeCursor({ ...decoded, orgId }), encodeCursor({ ...decoded, userId })]) {
+			const reply = await call("list_orders", { cursor });
+			expect(reply.isError).toBe(true);
+			expect(said(reply)).toContain("made for a different connection");
+			expect(secretsIn(text(reply), victim)).toEqual([]);
+		}
+		// Rewritten to look like the attacker's own, it only moves around in the attacker's own list.
+		const mine = await call("list_orders", { limit: 50 });
+		const everything = await call("list_orders", { limit: 50, cursor: encodeCursor({ orgId, userId, orderDate: "2999-12-31", orderNo: `${victim.copy}-9`, filters: {} }) });
+		expect(everything.structuredContent).toEqual(mine.structuredContent);
+		const filtered = await call("list_orders", { cursor: encodeCursor({ orgId, userId, orderDate: "2999-12-31", orderNo: `${victim.copy}-9`, filters: { customer: victim.copy } }) });
+		expect(filtered.structuredContent).toMatchObject({ orders: [], matchingOrders: 0, matchingTotal: 0 });
+		tried("list cursors", 5);
+	});
+
+	attempt("with the request ID and every detail of one of the victim's orders", async () => {
+		await leavesVictimAlone(async () => {
+			for (const marker of [victim.own, victim.copy]) {
+				// Exactly what create_order answers with that earlier order, for whoever made it.
+				const reply = await call("create_order", {
+					customer: `${marker} Shop`,
+					items: [{ product: `${marker} Drill`, quantity: 2 }, { product: `${marker} Saw`, quantity: 1 }],
+					orderDate: "2026-03-10",
+					requestId: requestOf(marker),
+				});
+				expect(reply.isError, marker).toBe(true);
+				expect(said(reply), marker).toContain("No customer has the name");
+			}
+		});
+		// The victim itself does get it back.
+		const own = { customer: `${victim.own} Shop`, items: [{ product: `${victim.own} Drill`, quantity: 2 }, { product: `${victim.own} Saw`, quantity: 1 }], requestId: requestOf(victim.own) };
+		expect((await call("create_order", own, victim.admin.token)).structuredContent).toMatchObject({ created: false, order: { orderNo: `${victim.own}-1` } });
+		tried("request IDs of the victim's orders", 2);
+	});
+
+	attempt("with the real IDs of the victim's orders, in SQL sent as the Worker's own role", async () => {
+		const { orders, customers } = await asOwnerOf(from, async (client) => {
+			const ids = async (table: string, column: string) => (await client.query(`SELECT ${column} AS id FROM public.${table} WHERE org_id = $1`, [victim.admin.orgId])).rows.map((r) => String(r.id));
+			return { orders: await ids("orders", "order_id"), customers: await ids("customers", "customer_id") };
+		});
+		expect(orders).toHaveLength(2);
+		const { orgId } = attacker.admin;
+		await leavesVictimAlone(async () => {
+			await asWorker(async (db) => {
+				expect(await db.catalogQuery("SELECT * FROM public.orders WHERE order_id = ANY ($1::bigint[])", [orders])).toEqual([]);
+				expect(await db.catalogQuery("SELECT * FROM public.order_items WHERE order_id = ANY ($1::bigint[])", [orders])).toEqual([]);
+				expect(await db.catalogQuery("SELECT * FROM public.orders WHERE order_no LIKE $1", [`${victim.copy}%`])).toEqual([]);
+			});
+			const line = "INSERT INTO public.order_items (org_id, order_id, line_no, product_id, quantity, unit_price) SELECT $1, $2, 99, product_id, 1, 1 FROM public.products LIMIT 1";
+			const order = "INSERT INTO public.orders (org_id, customer_id, order_no, order_date) VALUES ($1, $2, 'X-1', '2026-01-01')";
+			const writes = [
+				["a line on the victim's order, as the victim", line, [victim.admin.orgId, orders[0]], /row-level security policy/],
+				["a line on the victim's order, as the attacker", line, [orgId, orders[0]], /foreign key constraint/],
+				["an order for the victim", order, [victim.admin.orgId, customers[0]], /row-level security policy/],
+				["an order from the victim's customer", order, [orgId, customers[0]], /foreign key constraint/],
+				["another date on the victim's order", "UPDATE public.orders SET order_date = '2020-01-01' WHERE order_id = $1", [orders[0]], /permission denied/],
+				["no order at all", "DELETE FROM public.orders WHERE order_id = $1", [orders[0]], /permission denied/],
+				["the victim's settings", "INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'XXX') ON CONFLICT (org_id) DO UPDATE SET currency = 'XXX'", [victim.admin.orgId], /row-level security policy/],
+			] as const;
+			await each([...writes], ([what, sql, params, why]) => expect(asWorker((db) => db.catalogQuery(sql, [...params]), { write: true }), what).rejects.toThrow(why));
+		});
+		tried("order and customer IDs in SQL", 10);
+	});
+
+	attempt("with the company filter taken out of every query: row-level security alone still blocks it", async () => {
+		await withBindings({ SETTINGS_CACHE: EMPTY_CACHE }, async () => {
+			const people = { attacker: attacker.admin };
+			const normal = await allReads(people);
+			await leavesVictimAlone(async () => {
+				const unfiltered = await withoutCompanyFilters(() => allReads(people));
+				for (const [i, { call, reply }] of unfiltered.entries()) expect(reply, call).toEqual(normal[i]?.reply);
+				await withoutCompanyFilters(async () => {
+					expect((await call("list_orders", { customer: victim.copy })).structuredContent).toMatchObject({ matchingOrders: 0 });
+					const theirs = await call("create_order", { customer: `${victim.copy} Shop`, items: [{ product: `${victim.copy} Drill`, quantity: 2 }], requestId: requestOf(victim.copy) });
+					expect(said(theirs)).toContain("No customer has the name");
+					const mixed = await call("create_order", { customer: "shop@b.example", items: [{ product: `${victim.copy} Drill`, quantity: 1 }], requestId: crypto.randomUUID() });
+					expect(said(mixed)).toContain("No product is called");
+					expect((await call("update_company_settings", { currency: "EUR" })).isError).toBeUndefined();
+				});
+				tried("queries without their company filter", unfiltered.length + 4);
+			});
+
+			// The same queries, with the policies out of the way too: now they do leak. So the
+			// filters really were gone, and the policies are what stopped them. The tier lookup
+			// keeps its filter, because the server refuses every call when it finds two rows.
+			await withBindings(BYPASSING, async () => {
+				const leaking = await withoutCompanyFilters(() => allReads(people), /public\.tenants/);
+				expect(leaking.filter((r) => r.reply.isError).map((r) => r.call)).toEqual([]);
+				const different = new Set(leaking.filter((r, i) => text(r.reply) !== text(normal[i]?.reply)).map((r) => r.tool));
+				for (const tool of ["answer_business_question", "compare_designs", "describe_schema", "get_sales_summary", "list_orders"]) expect(different, tool).toContain(tool);
+				const found = await withoutCompanyFilters(() => call("list_orders", { customer: victim.copy }), /public\.tenants/);
+				expect(text(found)).toContain(`${victim.copy}-1`);
+			});
+		});
+	});
+
+	attempt("through the settings cache: every tool uses the attacker's own key only", async () => {
+		const theirs = { currency: "XTS", fiscalYearStartMonth: 4, monthlySalesThreshold: 9_876_543.25 };
+		await env.SETTINGS_CACHE.put(settingsKey(victim), text(theirs));
+		// The cache is really used: the victim gets this copy, not its row in Neon.
+		expect((await call("get_company_settings", {}, victim.admin.token)).structuredContent).toEqual(theirs);
+
+		const keys: string[] = [];
+		const real = env.SETTINGS_CACHE;
+		const watched = {
+			get: (key: string, options: KVNamespaceGetOptions<"json">) => (keys.push(key), real.get(key, options)),
+			put: (key: string, value: string, options: KVNamespacePutOptions) => (keys.push(key), real.put(key, value, options)),
+			delete: (key: string) => (keys.push(key), real.delete(key)),
+		};
+		await leavesVictimAlone(async () => {
+			await withBindings({ SETTINGS_CACHE: watched }, async () => {
+				const check = async (tool: ToolName) => expect(text(await call(tool, VALID[tool])), tool).not.toMatch(/XTS|9876543/);
+				// The update goes last: a read at the same moment may put the old settings back in the cache.
+				await each(TOOL_NAMES.filter((tool) => tool !== "update_company_settings"), check);
+				await check("update_company_settings");
+				// Once from Neon, which fills the cache, and once from the cache.
+				for (const _ of [1, 2]) expect((await call("get_company_settings", {})).structuredContent).toMatchObject({ currency: "PKR" });
+			});
+		});
+		expect(new Set(keys)).toEqual(new Set([settingsKey(attacker)]));
+		// No name that code could pass on builds a key outside the company.
+		const crafted = [`:org:${victim.admin.orgId}:settings`, "../settings", "*", ""];
+		for (const part of crafted) expect(() => tenantKey({ orgId: attacker.admin.orgId }, part), part).toThrow(/unexpected key part/);
+		expect(() => tenantKey({ orgId: `${victim.admin.orgId}:settings` }, "x")).toThrow(/unexpected company ID/);
+		await env.SETTINGS_CACHE.delete(settingsKey(victim));
+		tried("cache keys", TOOL_NAMES.length + 2 + crafted.length + 1);
+	});
+
+	// This server has none. When a step adds one, this fails: give it attacks here
+	// first, as the tools have.
+	attempt("through resources and prompts: there are none, and no guessed address works", async () => {
+		const { orgId, userId } = victim.admin;
+		const requests: [method: string, params: Record<string, unknown>][] = [
+			["resources/list", {}],
+			["resources/templates/list", {}],
+			["prompts/list", {}],
+			...[
+				`note://${orgId}/1`,
+				"note:///1",
+				`notes://${userId}/${victim.copy}`,
+				`stockroom://companies/${orgId}/settings`,
+				`stockroom://orders/${victim.copy}-1`,
+				`ui://orders/${victim.own}-1`,
+				`skill://${orgId}/SKILL.md`,
+				settingsKey(victim),
+			].map((uri): [string, Record<string, unknown>] => ["resources/read", { uri }]),
+			...["orders", "notes", orgId].map((name): [string, Record<string, unknown>] => ["prompts/get", { name, arguments: { companyId: orgId } }]),
+			["completion/complete", { ref: { type: "ref/resource", uri: "note://{orgId}/{id}" }, argument: { name: "orgId", value: orgId.slice(0, 2) } }],
+		];
+		await each(requests, async ([method, params]) => {
+			const what = `${method} ${text(params)}`;
+			const body = (await (await callMcp(attacker.admin.token, 1, method, params)).json()) as { result?: unknown; error?: { code: number } };
+			expect(body.result, what).toBeUndefined();
+			// "Method not found": the server doesn't have the feature at all.
+			expect(body.error?.code, what).toBe(-32_601);
+			expect(secretsIn(text(body), victim), what).toEqual([]);
+		});
+		tried("resources and prompts", requests.length);
+	});
+
+	/** Tries to choose the victim on the picker, then puts it in the session anyway, as if the picker had let it through. */
+	const chooseVictim = (person: Connection) =>
+		connect({
+			signInAs: person,
+			choose: async (post) => {
+				const slug = (await authDb('SELECT "slug" FROM "organization" WHERE "id" = ?', victim.admin.orgId).first<{ slug: string }>())?.slug;
+				for (const wanted of [{ organizationId: victim.admin.orgId }, { organizationSlug: slug }]) {
+					expect((await post("/api/auth/organization/set-active", wanted)).status, text(Object.keys(wanted))).toBe(403);
+				}
+				const forced = await authDb('UPDATE "session" SET "activeOrganizationId" = ? WHERE "userId" = ?', victim.admin.orgId, person.userId).run();
+				expect(forced.meta.changes).toBeGreaterThan(0);
+			},
+		});
+
+	attempt("by switching to it: in the picker, in the session, in the token, in a refresh, or around the token", async () => {
+		// Someone in two companies sees the picker. Neither is the victim.
+		const person = await connectNewUser();
+		await auth.api.addMember({ body: { userId: person.userId, organizationId: attacker.admin.orgId, role: "admin" } });
+		await expect(chooseVictim(person)).rejects.toThrow("Still asked to choose a company.");
+
+		// The attacker's own token, edited to say the victim.
+		const [header, payload, signature] = attacker.admin.token.split(".");
+		const encoded = (value: unknown) => btoa(text(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+		const claims = decodeClaims(attacker.admin.token);
+		const edited = encoded({ ...claims, org_id: victim.admin.orgId });
+		const unsigned = encoded({ alg: "none", typ: "at+jwt" });
+		expect(payload).toBeDefined();
+		for (const token of [`${header}.${edited}.${signature}`, `${unsigned}.${edited}.`, `${header}.${encoded({ ...claims, sub: victim.admin.userId })}.${signature}`]) {
+			expect((await callMcp(token, 1, "tools/list", {})).status).toBe(401);
+		}
+
+		const { orgId } = victim.admin;
+		const again = await connect({ signInAs: attacker.admin });
+		const renewed = await refresh(again.refreshToken, { org_id: orgId, organizationId: orgId, referenceId: orgId, reference_id: orgId });
+		expect(renewed.status).toBe(200);
+		expect(decodeClaims(renewed.body.access_token ?? "").org_id).toBe(attacker.admin.orgId);
+
+		const around = {
+			headers: { "X-Org-Id": orgId, "X-Tenant-Id": orgId, "X-Company-Id": orgId, "X-User-Id": victim.admin.userId },
+			query: `?org_id=${orgId}&tenant=${orgId}&companyId=${orgId}`,
+			meta: { org_id: orgId, orgId, companyId: orgId },
+		};
+		const requests = [{ headers: around.headers }, { query: around.query }, { meta: around.meta }, around].flatMap((extras) =>
+			["who_am_i", "list_orders"].map((name) => ({ name, extras })),
+		);
+		await each(requests, async ({ name, extras }) => {
+			const response = await callMcp(attacker.admin.token, 1, "tools/call", { name, arguments: {} }, extras);
+			const body = await response.text();
+			expect(response.status, text([name, Object.keys(extras)])).toBe(200);
+			expect(body).toContain(name === "who_am_i" ? attacker.admin.orgId : attacker.own);
+			expect(secretsIn(body, victim)).toEqual([]);
+		});
+		tried("switching company", 3 + 3 + 1 + requests.length);
+	});
+
+	attempt("after being removed from it: with the old token, refresh token, invitation, cursor and request ID", async () => {
+		// Works for the attacker, and was invited by the victim.
+		const person = await connectNewUser();
+		await auth.api.addMember({ body: { userId: person.userId, organizationId: attacker.admin.orgId, role: "member" } });
+		const atAttacker = await connect({ signInAs: person, pickCompany: attacker.admin.orgId });
+		await authDb('UPDATE "user" SET "emailVerified" = 1 WHERE "id" = ?', person.userId).run();
+		expect((await call("invite_member", { email: person.email, role: "admin" }, victim.admin.token)).isError).toBeUndefined();
+		const invitation = await authDb('SELECT "id" FROM "invitation" WHERE "email" = ? AND "organizationId" = ?', person.email, victim.admin.orgId).first<{ id: string }>();
+		const browser = openBrowser();
+		await browser.post("/sign-in/email", { email: person.email, password: person.password });
+		const accept = () => browser.post("/organization/accept-invitation", { invitationId: invitation?.id });
+		expect((await accept()).status).toBe(200);
+
+		// What they take with them.
+		const atVictim = await connect({ signInAs: person, pickCompany: victim.admin.orgId });
+		const order = { customer: "shop@b.example", items: [{ product: `${victim.own} Drill`, quantity: 1 }], requestId: "their-request-1" };
+		expect((await call("create_order", order, atVictim.token)).structuredContent).toMatchObject({ created: true });
+		const cursor = (await call("list_orders", { limit: 1 }, atVictim.token)).structuredContent?.nextCursor;
+		expect(cursor).toBeTypeOf("string");
+
+		expect((await call("remove_member", { email: person.email }, victim.admin.token)).structuredContent).toMatchObject({ removed: true });
+
+		await leavesVictimAlone(async () => {
+			const requests: [method: string, params: Record<string, unknown>][] = [
+				...TOOL_NAMES.map((name): [string, Record<string, unknown>] => ["tools/call", { name, arguments: VALID[name] }]),
+				["tools/list", {}],
+				["resources/list", {}],
+				["prompts/list", {}],
+			];
+			for (const [method, params] of requests) {
+				const response = await callMcp(atVictim.token, 1, method, params);
+				const body = await response.text();
+				expect(response.status, `${method} ${text(params)}`).toBe(403);
+				expect(body).toContain("no longer a member");
+				expect(secretsIn(body, victim)).toEqual([]);
+			}
+			expect(await refresh(atVictim.refreshToken)).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+			expect((await accept()).status).toBe(400);
+			await expect(chooseVictim(person)).rejects.toThrow("Still asked to choose a company.");
+
+			// The same person, through the company they are still in.
+			const moved = await call("list_orders", { cursor }, atAttacker.token);
+			expect(said(moved)).toContain("made for a different connection");
+			const repeated = await call("create_order", order, atAttacker.token);
+			expect(said(repeated)).toContain("No product is called");
+			for (const { call, reply } of await allReads({ person: atAttacker })) {
+				expect(secretsIn(text(reply), victim), call).toEqual([]);
+				if (call.includes("list_company_members")) expect(said(reply), call).toContain("Forbidden (403)");
+				else expect(reply.isError, call).toBeUndefined();
+			}
+			tried("access after removal", requests.length + 1 + 1 + 3 + 2 + READS.length);
+		});
+	});
+});

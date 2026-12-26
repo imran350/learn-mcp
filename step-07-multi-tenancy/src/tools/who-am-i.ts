@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { auth } from "../auth/index.ts";
-import { ROLES } from "../tenant/context.ts";
+import { ROLES } from "../tenant/roles.ts";
 import type { ToolContext } from "./context.ts";
 import type { RunTool } from "./errors.ts";
 

@@ -265,6 +265,6 @@ describe("create_order stays inside the caller's company", () => {
 	});
 
 	it("is what the consent page tells the user they are allowing", () => {
-		expect(b.consentHtml).toContain("Read your sales data and create orders in this company");
+		expect(b.consentHtml).toMatch(/Read this company(&#39;|')s sales data, create orders and, if you(&#39;|')re an admin, change its settings and members/);
 	});
 });

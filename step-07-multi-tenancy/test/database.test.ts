@@ -148,6 +148,7 @@ describe("the connector role's rights", () => {
 		);
 		expect(rows).toEqual([
 			{ name: "public.categories", rights: "SELECT" },
+			{ name: "public.company_settings", rights: "INSERT SELECT UPDATE" },
 			{ name: "public.customers", rights: "SELECT" },
 			{ name: "public.order_items", rights: "INSERT SELECT" },
 			{ name: "public.orders", rights: "INSERT SELECT" },
@@ -170,6 +171,7 @@ describe("the connector role's rights", () => {
 		["give its company a tier", "INSERT INTO public.tenants (org_id, tier, binding) VALUES ('org-a', 'enterprise', 'HYPERDRIVE_ENTERPRISE')"],
 		["change its company's tier", "UPDATE public.tenants SET tier = 'shared', binding = NULL"],
 		["remove its company's tier", "DELETE FROM public.tenants"],
+		["remove its company's settings", "DELETE FROM public.company_settings"],
 	])("can't %s", SLOW, async (_what, sql) => {
 		await expect(forShared({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/permission denied|must be owner/);
 	});

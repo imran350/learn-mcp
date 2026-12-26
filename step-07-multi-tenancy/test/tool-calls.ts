@@ -5,13 +5,15 @@ import { callTool, type Connection, type ToolResult } from "./helpers.ts";
 
 // Every way to read through a tool. The data matrix makes these calls as the
 // Worker's own role, the query check as the branch owner. create_order writes,
-// so each of them calls it separately.
+// so each of them calls it separately. So do the other tools that write.
 
 type Call = { tool: string; args: Record<string, unknown> };
 
 export const READS: Call[] = [
 	{ tool: "who_am_i", args: {} },
 	{ tool: "list_company_members", args: {} },
+	{ tool: "list_my_companies", args: {} },
+	{ tool: "get_company_settings", args: {} },
 	{ tool: "describe_schema", args: {} },
 	...QUESTION_NAMES.map((question) => ({ tool: "answer_business_question", args: { question, limit: 50 } })),
 	...COMPARISON_NAMES.map((question) => ({ tool: "compare_designs", args: { question } })),
@@ -28,13 +30,21 @@ export const VALID: Record<ToolName, Record<string, unknown>> = {
 	compare_designs: { question: "revenue_by_city" },
 	create_order: { customer: "Nobody Trading", items: [{ product: "Nothing", quantity: 1 }], requestId: "tenant-context-1" },
 	describe_schema: {},
+	get_company_settings: {},
 	get_sales_summary: { groupBy: "month" },
+	invite_member: { email: "invited@example.test" },
 	list_company_members: {},
+	list_my_companies: {},
 	list_orders: {},
+	remove_member: { email: "nobody-here@example.test" },
+	update_company_settings: { currency: "PKR" },
 	who_am_i: {},
 };
 
-export const TOOL_NAMES = [...new Set(READS.map((call) => call.tool)), "create_order"].sort();
+/** The tools that change something. READS leaves them out. */
+export const WRITES = ["create_order", "invite_member", "remove_member", "update_company_settings"];
+
+export const TOOL_NAMES = [...new Set(READS.map((call) => call.tool)), ...WRITES].sort();
 
 /** Runs `run` for every item, at most `limit` at a time, so Neon isn't flooded with connections. */
 export async function each<T, R>(items: T[], run: (item: T) => Promise<R>, limit = 12): Promise<R[]> {

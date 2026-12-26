@@ -33,6 +33,9 @@ export async function callingDirectly<T>(run: () => Promise<T>): Promise<T> {
 	}
 }
 
+/** Stands in for the settings cache and never holds anything, so every read reaches the database. */
+export const EMPTY_CACHE = { get: async () => null, put: async () => {}, delete: async () => {} };
+
 /** A tiny cookie jar: keeps the session cookie between sign-up and consent. */
 class CookieJar {
 	private readonly cookies = new Map<string, string>();
@@ -101,6 +104,8 @@ export interface Connection {
 	consentHtml?: string;
 	/** The OpenID Connect ID token issued beside the access token, if any. */
 	idToken?: string;
+	/** What Claude keeps to get a new access token later, if any. */
+	refreshToken?: string;
 }
 
 export interface ConnectOptions {
@@ -115,6 +120,14 @@ const TEST_PASSWORD = "correct-horse-battery";
 let userCounter = 0;
 
 /**
+ * An address for one connection or browser, like separate people have. Better
+ * Auth rate-limits each route per CF-Connecting-IP, so sharing one address, or
+ * sending none, would trip the limits after a few users (which is the point of
+ * the limits).
+ */
+const newAddress = () => ({ "CF-Connecting-IP": `203.0.113.${(userCounter++ % 250) + 1}` });
+
+/**
  * Connects a user exactly as Claude would: authorize, sign up or sign in on
  * /sign-in, pick a company on /select-company if asked, allow on /consent,
  * then swap the code for a token. Without signInAs it creates a new user (and
@@ -125,11 +138,7 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 	const client = await testClient();
 	const { verifier, challenge } = await pkce();
 	const jar = new CookieJar();
-	// Each connection comes from its own address, like separate people do.
-	// Better Auth rate-limits per CF-Connecting-IP, so sharing one address would
-	// trip the sign-in and consent limits after a few users (which is the point
-	// of the limits).
-	const ip = `203.0.113.${(userCounter++ % 250) + 1}`;
+	const address = newAddress();
 	const post = (path: string, body: unknown) =>
 		call(path, {
 			method: "POST",
@@ -138,7 +147,7 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 				Accept: "application/json",
 				Origin: BASE,
 				Cookie: jar.header(),
-				"CF-Connecting-IP": ip,
+				...address,
 			},
 			body: JSON.stringify(body),
 		});
@@ -162,7 +171,7 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 	});
 	// A browser navigation, so Better Auth answers with a redirect to /sign-in.
 	const authorize = await call(`/api/auth/oauth2/authorize?${authorizeQuery}`, {
-		headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate" },
+		headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate", ...address },
 	});
 	jar.store(authorize);
 	const signInUrl = authorize.headers.get("Location") ?? "";
@@ -208,7 +217,7 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 
 	const tokenResponse = await call("/api/auth/oauth2/token", {
 		method: "POST",
-		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		headers: { "Content-Type": "application/x-www-form-urlencoded", ...address },
 		body: new URLSearchParams({
 			grant_type: "authorization_code",
 			code,
@@ -219,7 +228,7 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 		}),
 	});
 	expect(tokenResponse.status).toBe(200);
-	const tokens = (await tokenResponse.json()) as { access_token: string; id_token?: string };
+	const tokens = (await tokenResponse.json()) as { access_token: string; id_token?: string; refresh_token?: string };
 	const token = tokens.access_token;
 	const claims = decodeClaims(token);
 	return {
@@ -232,6 +241,35 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
 		consentShown,
 		consentHtml,
 		idToken: tokens.id_token,
+		refreshToken: tokens.refresh_token,
+	};
+}
+
+/** Swaps a refresh token for new tokens, as Claude does when the access token runs out. */
+export async function refresh(refreshToken: string | undefined): Promise<{ status: number; body: Record<string, string> }> {
+	const response = await call("/api/auth/oauth2/token", {
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded", ...newAddress() },
+		body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken ?? "", client_id: await testClient(), resource: `${BASE}/mcp` }),
+	});
+	return { status: response.status, body: await response.json() };
+}
+
+/** A person's browser on our own pages, with no app connecting. It keeps their session cookie. */
+export function openBrowser() {
+	const jar = new CookieJar();
+	const address = newAddress();
+	return {
+		page: async (path: string): Promise<string> => (await call(path, { headers: { Cookie: jar.header() } })).text(),
+		post: async (route: string, body: unknown, origin = BASE): Promise<{ status: number; text: string }> => {
+			const response = await call(`/api/auth${route}`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Accept: "application/json", Origin: origin, Cookie: jar.header(), ...address },
+				body: JSON.stringify(body),
+			});
+			jar.store(response);
+			return { status: response.status, text: await response.text() };
+		},
 	};
 }
 

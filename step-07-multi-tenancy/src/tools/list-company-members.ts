@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { auth } from "../auth/index.ts";
-import { ROLES, toRole } from "../tenant/context.ts";
+import { ROLES, toRole } from "../tenant/roles.ts";
 import type { ToolContext } from "./context.ts";
-import { type RunTool, toolError } from "./errors.ts";
+import { adminOnly, type RunTool } from "./errors.ts";
 
 // Better Auth's organization plugin caps a company at 100 members by default,
 // so one page always holds everyone.
@@ -41,12 +41,8 @@ export function registerListCompanyMembers(server: McpServer, ctx: ToolContext, 
 		},
 		async () =>
 			run("list_company_members", "Try again in a moment.", async () => {
-				if (ctx.role !== "admin") {
-					// A 403-style refusal the model can explain, not an exception.
-					return toolError(
-						"Forbidden (403): only company admins can list company members. You are a member of this company. Ask one of its admins if you need this list.",
-					);
-				}
+				const refused = adminOnly(ctx, "list company members");
+				if (refused) return refused;
 
 				const { adapter } = await auth.$context;
 				const memberships = await adapter.findMany<{ userId: string; role: string; createdAt: Date | string }>({

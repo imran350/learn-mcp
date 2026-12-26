@@ -13,6 +13,7 @@
 		"db:explore": "node --env-file=.env.neon scripts/explore.ts",
 		"db:seed": "node --env-file=.env.neon scripts/seed-company.ts",
 		"tenant:set-tier": "node --env-file=.env.neon scripts/set-tier.ts",
+		"user:verify-email": "node scripts/verify-email.ts",
 		"hyperdrive:create": "node --env-file=.env.neon scripts/create-hyperdrive.ts",
 		"deploy:secrets": "node scripts/deploy-secrets.ts"
 	},

@@ -49,6 +49,10 @@ export default defineConfig(({ mode }) => ({
 			// `npm run hyperdrive:create -- --database enterprise`, caching off too.
 			// Only the router (src/db/client.ts) reads this name, from the tenants table.
 			HYPERDRIVE_ENTERPRISE: bindings.hyperdrive({ id: "c0572a08068f4138b77a64155d0b1455" }),
+			// A short-lived copy of each company's settings, under org:<orgId>:settings
+			// (src/settings.ts). Neon has the real ones, so losing this loses nothing.
+			// Made with `npx cf kv namespaces create --title learn-mcp-step-07-settings`.
+			SETTINGS_CACHE: bindings.kv({ id: "a84e3e17e97745a6a75ef39a0c8caccc" }),
 		},
 	},
 }));

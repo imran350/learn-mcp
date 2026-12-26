@@ -32,9 +32,14 @@ export async function changeRoute(inDatabase: InDatabase, orgId: string, route: 
 		if (bindingFor(from) === to) return { from, changed: false };
 
 		for (const binding of [bindingFor(from), to]) {
-			const counts = await inDatabase(binding, (client) => countRows(client, orgId));
-			if (Object.values(counts).some((n) => n > 0)) {
-				throw new Error(`${orgId} already has rows in the ${binding} database. Changing a tier doesn't move data, so nothing was changed.`);
+			const hasRows = await inDatabase(binding, async (client) => {
+				const counts = Object.values(await countRows(client, orgId));
+				// Asked here, not in countRows(): saved settings mustn't stop db:seed.
+				const settings = await client.query("SELECT 1 FROM public.company_settings WHERE org_id = $1", [orgId]);
+				return counts.some((n) => n > 0) || settings.rows.length > 0;
+			});
+			if (hasRows) {
+				throw new Error(`${orgId} already has rows (sales data or settings) in the ${binding} database. Changing a tier doesn't move data, so nothing was changed.`);
 			}
 		}
 

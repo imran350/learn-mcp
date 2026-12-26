@@ -11,7 +11,7 @@ import { forTenant } from "../src/db/client.ts";
 import { bindingFor, parseRoute, type TenantRoute } from "../src/tenant/route.ts";
 import { toolContext } from "../src/tools/context.ts";
 import { addMarkedCompany, asOwner, forShared } from "./companies.ts";
-import { callingDirectly, callMcp, callTool, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
+import { callingDirectly, callMcp, callTool, type Connection, connectNewUser, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
 import { logOf } from "./logs.ts";
 import { allReads, VALID } from "./tool-calls.ts";
 
@@ -64,7 +64,8 @@ interface Opened {
 /**
  * Runs `run` with both bindings swapped for ones that count each connection the
  * Worker opens. A URL can be replaced, or be an error, to act as a database
- * that is down.
+ * that is down. The settings cache is swapped too, so it can't hide a
+ * connection that a tool would have opened.
  */
 async function counting<T>(run: () => Promise<T>, urls: { shared?: string | Error; enterprise?: string | Error } = {}): Promise<{ result: T; opened: Opened }> {
 	const opened: Opened = { shared: 0, enterprise: 0 };
@@ -77,6 +78,7 @@ async function counting<T>(run: () => Promise<T>, urls: { shared?: string | Erro
 	});
 	const swapped = {
 		...env,
+		SETTINGS_CACHE: EMPTY_CACHE,
 		HYPERDRIVE: binding("shared", urls.shared ?? env.HYPERDRIVE.connectionString),
 		HYPERDRIVE_ENTERPRISE: binding("enterprise", urls.enterprise ?? env.HYPERDRIVE_ENTERPRISE.connectionString),
 	};
@@ -85,8 +87,8 @@ async function counting<T>(run: () => Promise<T>, urls: { shared?: string | Erro
 }
 
 const DOWN = new Error("password=hunter2 at ep-secret.neon.tech");
-/** These two read only the sign-in data in D1. The other six use the company's database. */
-const D1_TOOLS: readonly ToolName[] = ["who_am_i", "list_company_members"];
+/** These use only the sign-in data in D1. The others use the company's database. */
+const D1_TOOLS: readonly ToolName[] = ["who_am_i", "list_company_members", "list_my_companies", "invite_member", "remove_member"];
 
 const orders = (database: "shared" | "enterprise", orgId: string) =>
 	asOwner(async (client) => (await client.query("SELECT order_no FROM public.orders WHERE org_id = $1 ORDER BY order_no", [orgId])).rows.map((r) => String(r.order_no)), database);
@@ -166,6 +168,25 @@ describe("the enterprise company never reaches the shared database", () => {
 			expect(opened, tool).toEqual({ shared: 1, enterprise: 1 });
 		}
 		expect(await orders("shared", retailer.orgId)).toEqual(before);
+	});
+});
+
+describe("each company's settings", () => {
+	const saved = (database: "shared" | "enterprise", orgId: string) =>
+		asOwner(async (client) => (await client.query("SELECT currency FROM public.company_settings WHERE org_id = $1", [orgId])).rows.map((r) => r.currency), database);
+
+	it("are saved in its own database only, and cached under its own key", SLOW, async () => {
+		await asOwner((client) => client.query("INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'XAF')", [small.orgId]), "enterprise");
+		await asOwner((client) => client.query("INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'XAF') ON CONFLICT (org_id) DO UPDATE SET currency = 'XAF'", [retailer.orgId]), "shared");
+
+		for (const [who, currency] of [[small, "GBP"], [retailer, "SAR"]] as const) {
+			expect((await callTool(who.token, "update_company_settings", { currency })).structuredContent).toMatchObject({ currency });
+			// Twice: from the database, then from the copy.
+			for (const _ of [1, 2]) expect((await callTool(who.token, "get_company_settings", {})).structuredContent).toMatchObject({ currency });
+			expect(await env.SETTINGS_CACHE.get(`org:${who.orgId}:settings`, "json")).toMatchObject({ currency });
+		}
+		expect([await saved("shared", small.orgId), await saved("enterprise", small.orgId)]).toEqual([["GBP"], ["XAF"]]);
+		expect([await saved("shared", retailer.orgId), await saved("enterprise", retailer.orgId)]).toEqual([["XAF"], ["SAR"]]);
 	});
 });
 
@@ -309,7 +330,7 @@ describe("every tenant database", () => {
 			}, database);
 		const [shared, enterprise] = await Promise.all([facts("shared"), facts("enterprise")]);
 		expect(shared.migrations).toHaveLength(MIGRATIONS.length);
-		expect(shared.policies).toHaveLength(11);
+		expect(shared.policies).toHaveLength(12);
 		expect(enterprise).toEqual(shared);
 	});
 
@@ -345,7 +366,7 @@ describe("every tenant database", () => {
 		expect(result).toMatchObject({ done: [], failed: { name: "shared", reason: expect.stringContaining("9999_broken.sql") }, notStarted: ["enterprise"] });
 		for (const database of ["shared", "enterprise"] as const) {
 			const { rows } = await asOwner((client) => client.query("SELECT to_regclass('public.half_done') AS t, max(name) AS last FROM public.schema_migrations"), database);
-			expect(rows, database).toEqual([{ t: null, last: "0010_tenants.sql" }]);
+			expect(rows, database).toEqual([{ t: null, last: "0011_company_settings.sql" }]);
 		}
 	});
 });
@@ -385,8 +406,11 @@ describe("changing a tier, as the operator script does", () => {
 		await undone(async (inDatabase, { shared, enterprise }) => {
 			await seedCompany(shared, "org-here");
 			await seedCompany(enterprise, "org-there");
-			await expect(changeRoute(inDatabase, "org-here", ENTERPRISE)).rejects.toThrow(/rows in the HYPERDRIVE database/);
-			await expect(changeRoute(inDatabase, "org-there", ENTERPRISE)).rejects.toThrow(/rows in the HYPERDRIVE_ENTERPRISE database/);
+			await expect(changeRoute(inDatabase, "org-here", ENTERPRISE)).rejects.toThrow(/in the HYPERDRIVE database/);
+			await expect(changeRoute(inDatabase, "org-there", ENTERPRISE)).rejects.toThrow(/in the HYPERDRIVE_ENTERPRISE database/);
+			// Saved settings count too: they would stay behind.
+			await enterprise.query("INSERT INTO public.company_settings (org_id, currency) VALUES ('org-set', 'PKR')");
+			await expect(changeRoute(inDatabase, "org-set", ENTERPRISE)).rejects.toThrow(/settings\) in the HYPERDRIVE_ENTERPRISE database/);
 			expect(await companyRoute(shared, "org-here")).toEqual(SHARED);
 			expect(await companyRoute(shared, "org-there")).toEqual(SHARED);
 		});

@@ -216,18 +216,32 @@ describe("describe_schema and the tool list", () => {
 		expect(tables.find((t) => t.name === "order_items")?.checks.join()).toContain("quantity > 0");
 	});
 
-	it("marks only create_order as writing, and takes no company from the model", SLOW, async () => {
+	it("marks exactly the tools that change something as writing, and takes no company from the model", SLOW, async () => {
 		const listed = (await (await callMcp(a.token, 1, "tools/list", {})).json()) as {
 			result: { tools: { name: string; annotations?: Record<string, boolean>; inputSchema: { properties?: object } }[] };
 		};
 		const tools = new Map(listed.result.tools.map((t) => [t.name, t]));
-		expect([...tools.keys()].sort()).toEqual(["answer_business_question", "compare_designs", "create_order", "describe_schema", "get_sales_summary", "list_company_members", "list_orders", "who_am_i"]);
-		for (const tool of tools.values()) expect(tool.annotations?.readOnlyHint, tool.name).toBe(tool.name !== "create_order");
-		expect(tools.get("create_order")?.annotations).toMatchObject({ destructiveHint: false, idempotentHint: true, openWorldHint: false });
+		// Destructive means it overwrites or removes something, not only adds.
+		const writes: Record<string, { destructiveHint: boolean }> = {
+			create_order: { destructiveHint: false },
+			invite_member: { destructiveHint: false },
+			remove_member: { destructiveHint: true },
+			update_company_settings: { destructiveHint: true },
+		};
+		const reads = ["answer_business_question", "compare_designs", "describe_schema", "get_company_settings", "get_sales_summary", "list_company_members", "list_my_companies", "list_orders", "who_am_i"];
+		expect([...tools.keys()].sort()).toEqual([...reads, ...Object.keys(writes)].sort());
+		for (const name of reads) expect(tools.get(name)?.annotations, name).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+		for (const [name, hints] of Object.entries(writes)) {
+			expect(tools.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, idempotentHint: true, openWorldHint: false, ...hints });
+		}
 		const inputs = (name: string) => Object.keys(tools.get(name)?.inputSchema.properties ?? {}).sort();
 		expect(inputs("answer_business_question")).toEqual(["from", "limit", "question", "to"]);
 		expect(inputs("compare_designs")).toEqual(["question"]);
 		expect(inputs("create_order")).toEqual(["customer", "items", "orderDate", "requestId"]);
 		expect(inputs("describe_schema")).toEqual([]);
+		expect(inputs("list_my_companies")).toEqual([]);
+		expect(inputs("update_company_settings")).toEqual(["currency", "fiscalYearStartMonth", "monthlySalesThreshold"]);
+		expect(inputs("invite_member")).toEqual(["email", "role"]);
+		expect(inputs("remove_member")).toEqual(["email"]);
 	});
 });

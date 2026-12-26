@@ -117,7 +117,10 @@ describe("a call can't get around the tenant context", () => {
 	it("with an argument that names another company or user: every tool refuses it", SLOW, async () => {
 		const [me, other] = [await connectNewUser(), await connectNewUser()];
 		const fields = { org_id: other.orgId, orgId: other.orgId, companyId: other.orgId, tenant: other.orgId, user_id: other.userId, userId: other.userId, role: "admin" };
-		const calls = TOOL_NAMES.flatMap((name) => Object.entries(fields).map(([field, value]) => ({ name, field, value })));
+		// invite_member's role is the invited person's, so that one is a real input.
+		const calls = TOOL_NAMES.flatMap((name) => Object.entries(fields).map(([field, value]) => ({ name, field, value }))).filter(
+			({ name, field }) => !(name === "invite_member" && field === "role"),
+		);
 		await each(calls, async ({ name, field, value }) => {
 			const result = await callTool(me.token, name, { ...VALID[name], [field]: value });
 			expect(result.isError, `${name} with ${field}`).toBe(true);
@@ -138,7 +141,8 @@ describe("a call can't get around the tenant context", () => {
 			return [...Object.keys(properties ?? {}), ...Object.values(schema).flatMap(inputNames)];
 		};
 		for (const tool of listed.result.tools) {
-			expect(inputNames(tool.inputSchema).filter((name) => /org|company|tenant|user|role|tier/i.test(name)), tool.name).toEqual([]);
+			const allowed = tool.name === "invite_member" ? ["role"] : [];
+			expect(inputNames(tool.inputSchema).filter((name) => /org|company|tenant|user|role|tier/i.test(name)), tool.name).toEqual(allowed);
 			expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
 		}
 	});
@@ -164,13 +168,13 @@ describe("the log line for a tool call", () => {
 					app: expect.stringMatching(/./),
 					requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
 					tool,
-					// The customer it names doesn't exist, so create_order says no.
-					outcome: tool === "create_order" ? "refused" : "ok",
+					// The customer and the member they name don't exist, so these say no.
+					outcome: tool === "create_order" || tool === "remove_member" ? "refused" : "ok",
 					ms: expect.any(Number),
 				},
 			]);
 			// Nothing that was asked or answered: no names, no email, no token.
-			for (const secret of ["B-only", "Nobody Trading", b.email, b.token]) expect(raw, tool).not.toContain(secret);
+			for (const secret of ["B-only", "Nobody Trading", "invited@", "nobody-here@", "PKR", b.email, b.token]) expect(raw, tool).not.toContain(secret);
 			if (tool === "list_orders") expect(reply).toContain("B-only");
 		}
 	});

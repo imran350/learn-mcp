@@ -1,8 +1,8 @@
 import { env, withEnv } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
-import { forShared, threeCompanies } from "./companies.ts";
-import { callingDirectly, callTool, connect, type Connection, type ToolResult } from "./helpers.ts";
+import { asOwner, forShared, threeCompanies } from "./companies.ts";
+import { callingDirectly, callTool, connect, type Connection, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
 import { allReads } from "./tool-calls.ts";
 
 // THE QUERY CHECK: does each tool's own SQL keep to one company, without help?
@@ -22,6 +22,7 @@ let c: Connection;
 
 beforeAll(async () => {
 	({ a, b, c } = await threeCompanies());
+	await asOwner((client) => client.query("INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'EUR')", [a.orgId]));
 }, 90_000);
 
 /** Runs `run` with the Worker's database connection swapped for the owner's. */
@@ -33,7 +34,7 @@ async function asBypassingOwner<T>(run: () => Promise<T>): Promise<T> {
 			return env.TEST_OWNER_DATABASE_URL;
 		},
 	};
-	const result = await (withEnv({ ...env, HYPERDRIVE }, () => callingDirectly(run)) as Promise<T>);
+	const result = await (withEnv({ ...env, HYPERDRIVE, SETTINGS_CACHE: EMPTY_CACHE }, () => callingDirectly(run)) as Promise<T>);
 	// Otherwise this would quietly test the connector again.
 	expect(connections, "the owner's connection was never used").toBeGreaterThan(0);
 	return result;
@@ -52,6 +53,14 @@ describe("query check: every tool, with row-level security out of the way", () =
 		const replies = await asBypassingOwner(() => allReads(people));
 		const different = replies.filter((r, i) => JSON.stringify(r.reply) !== JSON.stringify(expected[i]?.reply));
 		expect(different.map((r) => `${r.call} -> ${r.reply.content[0]?.text.slice(0, 200)}`)).toEqual([]);
+	});
+
+	it("keeps update_company_settings to the caller's own row", SLOW, async () => {
+		const currency = async (who: Connection) => (await callTool(who.token, "get_company_settings", {})).structuredContent?.currency;
+		await asBypassingOwner(async () => {
+			expect((await callTool(b.token, "update_company_settings", { currency: "PKR" })).isError).toBeUndefined();
+			expect([await currency(a), await currency(b), await currency(c)]).toEqual(["EUR", "PKR", null]);
+		});
 	});
 
 	it("gives create_order the same reply", SLOW, async () => {

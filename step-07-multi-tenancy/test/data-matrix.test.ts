@@ -48,6 +48,7 @@ beforeAll(async () => {
 		// The matrix needs a row of the demo company's in every table, and the
 		// migrations give this one none: no row means the shared tier.
 		await client.query("INSERT INTO public.tenants (org_id, tier) VALUES ($1, 'shared'), ($2, 'shared') ON CONFLICT DO NOTHING", [DEMO_ORG, a.orgId]);
+		await client.query("INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'PKR'), ($2, 'EUR')", [DEMO_ORG, a.orgId]);
 		truth = new Map();
 		for (const table of tables) {
 			const { rows } = await client.query(`SELECT org_id, count(*)::int AS n FROM ${table} GROUP BY 1`);
@@ -85,7 +86,7 @@ async function attempt(client: Client, sql: string, params: unknown[]): Promise<
 
 describe("data matrix: every table", () => {
 	it("knows them all: only the migration list has no company", SLOW, async () => {
-		expect(tables).toHaveLength(11);
+		expect(tables).toHaveLength(12);
 		const { rows } = await asOwner((client) =>
 			client.query(
 				`SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
@@ -144,7 +145,7 @@ describe("data matrix: every table", () => {
 	});
 
 	it("holds for the Worker's own role too", SLOW, async () => {
-		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "staging.flat_sales"];
+		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "public.company_settings", "staging.flat_sales"];
 		await each([a, b, c], ({ orgId }) =>
 			forShared({ orgId }, async (db) => {
 				for (const table of readable) {
@@ -217,8 +218,9 @@ describe("data matrix: every tool", () => {
 		const response = await callMcp(a.token, 1, "tools/list", {});
 		const { result } = (await response.json()) as { result: { tools: { name: string; inputSchema: { properties?: object } }[] } };
 		expect(result.tools.map((t) => t.name).sort()).toEqual(TOOL_NAMES);
-		const inputs = result.tools.flatMap((t) => Object.keys(t.inputSchema.properties ?? {}));
-		expect(inputs.filter((name) => /org|company|tenant|user|role/i.test(name))).toEqual([]);
+		const inputs = result.tools.flatMap((t) => Object.keys(t.inputSchema.properties ?? {}).map((name) => `${t.name}.${name}`));
+		// The one exception is the role to give someone else. It says nothing about the caller.
+		expect(inputs.filter((name) => /org|company|tenant|user|role/i.test(name.split(".")[1] ?? ""))).toEqual(["invite_member.role"]);
 	});
 
 	it("returns nothing of another company's, and everything of its own", SLOW, async () => {
@@ -254,6 +256,8 @@ describe("data matrix: every tool", () => {
 				check("matchingOrders", got.matchingOrders, own.orders);
 				check("matchingTotal", got.matchingTotal, own.revenue);
 			}
+			if (tool === "get_company_settings") check("currency", got.currency, who === "a" ? "EUR" : null);
+			if (tool === "list_my_companies") check("companies found", (got.companies as unknown[]).length, 1);
 			if (tool === "describe_schema") {
 				for (const t of got.tables as { name: string; rowCount: number }[]) check(`${t.name}.rowCount`, t.rowCount, truth.get(`public.${t.name}`)?.get(orgId) ?? 0);
 			}

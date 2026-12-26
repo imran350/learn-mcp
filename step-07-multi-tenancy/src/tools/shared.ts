@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-/** The parts the sales tools have in common, so they behave the same way. */
+/** The parts several tools have in common, so they behave the same way. */
+
+/** Lower case, as Better Auth stores addresses, so the same person always matches. */
+export const emailInput = z.string().trim().toLowerCase().pipe(z.email().max(254));
 
 export const fromInput = z.iso.date().optional().describe("First day to include, as YYYY-MM-DD. Leave out to start at the first order.");
 export const toInput = z.iso.date().optional().describe("Last day to include, as YYYY-MM-DD. Leave out to run to the latest order.");

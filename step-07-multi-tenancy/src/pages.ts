@@ -1,6 +1,7 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
-import { auth, listMemberships } from "./auth/index.ts";
+import { auth, companiesOf } from "./auth/index.ts";
 import { AUTH_BASE_PATH, SALES_SCOPE } from "./auth/options.ts";
+import { toRole } from "./tenant/roles.ts";
 
 /**
  * The three pages a person sees while Claude or ChatGPT connect:
@@ -14,6 +15,10 @@ import { AUTH_BASE_PATH, SALES_SCOPE } from "./auth/options.ts";
  * `oauth_query`, so Better Auth can carry on where it left off and can tell
  * the request wasn't tampered with.
  *
+ * A fourth page has nothing to do with connecting an app:
+ *
+ *   /invitations     sign in, then accept or decline invitations to a company
+ *
  * They are plain server-rendered HTML with a few lines of script. React
  * widgets arrive in step 9.
  */
@@ -22,7 +27,7 @@ const SCOPE_TEXT: Record<string, string> = {
 	openid: "Know who you are",
 	profile: "See your name",
 	offline_access: "Stay connected without signing in again every hour",
-	[SALES_SCOPE]: "Read your sales data and create orders in this company",
+	[SALES_SCOPE]: "Read this company's sales data, create orders and, if you're an admin, change its settings and members",
 };
 
 /** Escapes text for HTML, so names and client details can't inject markup. */
@@ -84,7 +89,10 @@ async function verifiedOAuthQuery(request: Request): Promise<string | undefined>
 	return (await verifyOAuthQueryParams(signed, secret)) ? signed : undefined;
 }
 
-/** Shared script: post JSON to an auth route, then follow the URL it returns. */
+/**
+ * Shared script: post JSON to an auth route, then follow the URL it returns.
+ * With no URL and no OAuth request, as on /invitations, reload to show the change.
+ */
 const CLIENT_SCRIPT = `
 const oauthQuery = JSON.parse(document.getElementById("oauth-query").textContent);
 const errorBox = document.getElementById("error");
@@ -94,7 +102,7 @@ async function post(path, body) {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Accept: "application/json" },
 		credentials: "same-origin",
-		body: JSON.stringify({ ...body, oauth_query: oauthQuery }),
+		body: JSON.stringify(oauthQuery ? { ...body, oauth_query: oauthQuery } : body),
 	});
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) {
@@ -102,6 +110,7 @@ async function post(path, body) {
 		return;
 	}
 	if (data.url) window.location.assign(data.url);
+	else if (!oauthQuery) window.location.reload();
 }
 for (const form of document.querySelectorAll("form[data-action]")) {
 	form.addEventListener("submit", (event) => {
@@ -166,14 +175,8 @@ function missingRequest(): Response {
 	);
 }
 
-/** /sign-in: sign in, or create an account (which also creates a personal company). */
-export async function renderSignIn(request: Request): Promise<Response> {
-	const oauthQuery = await verifiedOAuthQuery(request);
-	if (!oauthQuery) return missingRequest();
-
-	return page(
-		"Sign in to Stockroom",
-		`<form data-action="/sign-in/email">
+/** Sign in, or create an account (which also creates a personal company). */
+const SIGN_IN_FORMS = `<form data-action="/sign-in/email">
 	<label for="si-email">Email</label>
 	<input id="si-email" name="email" type="email" autocomplete="email" required>
 	<label for="si-password">Password</label>
@@ -190,22 +193,100 @@ export async function renderSignIn(request: Request): Promise<Response> {
 	<input id="su-password" name="password" type="password" autocomplete="new-password" required minlength="12">
 	<button type="submit">Create account</button>
 </form>
-<p class="muted">A new account gets its own company, with you as its admin.</p>`,
-		oauthQuery,
-	);
+<p class="muted">A new account gets its own company, with you as its admin.</p>`;
+
+/** /sign-in: the first page after an app asks to connect. */
+export async function renderSignIn(request: Request): Promise<Response> {
+	const oauthQuery = await verifiedOAuthQuery(request);
+	if (!oauthQuery) return missingRequest();
+
+	return page("Sign in to Stockroom", SIGN_IN_FORMS, oauthQuery);
 }
 
-/** Loads the signed-in user's companies with their names. */
-async function companiesFor(userId: string): Promise<Array<{ id: string; name: string; role: string }>> {
-	const memberships = await listMemberships(userId);
-	if (memberships.length === 0) return [];
+/** What the invitations page shows about one invitation. */
+interface WaitingInvitation {
+	id: string;
+	company: string;
+	role: string;
+	invitedBy: string;
+	expiresAt: Date;
+}
+
+/** Invitations to this address that can still be accepted. Only call it with a verified address. */
+async function waitingInvitations(email: string): Promise<WaitingInvitation[]> {
 	const { adapter } = await auth.$context;
-	const orgs = await adapter.findMany<{ id: string; name: string }>({
-		model: "organization",
-		where: [{ field: "id", operator: "in", value: memberships.map((m) => m.organizationId) }],
+	const rows = await adapter.findMany<{ id: string; organizationId: string; role: string; inviterId: string; expiresAt: Date | string }>({
+		model: "invitation",
+		where: [
+			{ field: "email", value: email },
+			{ field: "status", value: "pending" },
+			{ field: "expiresAt", operator: "gt", value: new Date() },
+		],
 	});
-	const names = new Map(orgs.map((o) => [o.id, o.name]));
-	return memberships.map((m) => ({ id: m.organizationId, name: names.get(m.organizationId) ?? m.organizationId, role: m.role }));
+	const named = async (model: string, ids: string[]) => {
+		const found = ids.length ? await adapter.findMany<{ id: string; name: string }>({ model, where: [{ field: "id", operator: "in", value: ids }] }) : [];
+		return new Map(found.map((r) => [r.id, r.name]));
+	};
+	const [companies, people] = await Promise.all([named("organization", rows.map((r) => r.organizationId)), named("user", rows.map((r) => r.inviterId))]);
+	return rows.map((r) => ({
+		id: r.id,
+		company: companies.get(r.organizationId) ?? "A company",
+		role: toRole(r.role) ?? "member",
+		invitedBy: people.get(r.inviterId) ?? "Someone",
+		expiresAt: new Date(r.expiresAt),
+	}));
+}
+
+/**
+ * /invitations: an invited person signs in here and accepts or declines.
+ *
+ * The address carries no secret, so an admin can send it in any way. What
+ * counts is who signs in: the page lists only invitations to that person's
+ * verified email. The buttons call Better Auth's own routes, which check the
+ * session, the address, that it is verified, and the invitation all over again.
+ */
+export async function renderInvitations(request: Request): Promise<Response> {
+	const session = await auth.api.getSession({ headers: request.headers });
+	if (!session) {
+		return page("Your invitations", `<p>Sign in with the email address that was invited, or create an account with it.</p>\n${SIGN_IN_FORMS}`, undefined);
+	}
+
+	const { email, emailVerified, id } = session.user;
+	const signedIn = `<p>Signed in as <strong>${escapeHtml(email)}</strong>. <button data-action="/sign-out">Sign out</button></p>`;
+	if (!emailVerified) {
+		// Says nothing about whether an invitation exists: this person hasn't
+		// shown yet that the address is theirs.
+		return page(
+			"Verify your email first",
+			`${signedIn}
+<p class="warn">This email address isn't verified, so it can't be used to accept invitations yet.</p>
+<p>Stockroom doesn't send emails. Ask Stockroom's support to verify the address, then open this page again.</p>`,
+			undefined,
+		);
+	}
+
+	const [invitations, companies] = await Promise.all([waitingInvitations(email), companiesOf(id)]);
+	const cards = invitations.map((i) => {
+		const body = escapeHtml(JSON.stringify({ invitationId: i.id }));
+		return `<section>
+	<h2>${escapeHtml(i.company)}</h2>
+	<p>${escapeHtml(i.invitedBy)} invited you as ${i.role === "admin" ? "an admin" : "a member"}. <span class="muted">Until ${i.expiresAt.toISOString().slice(0, 16).replace("T", " ")} UTC.</span></p>
+	<button data-action="/organization/accept-invitation" data-body="${body}">Accept</button>
+	<button data-action="/organization/reject-invitation" data-body="${body}">Decline</button>
+</section>`;
+	});
+	const memberOf = companies.map((c) => `<li>${escapeHtml(c.name)} <span class="muted">(${toRole(c.role) ?? "no access"})</span></li>`);
+	return page(
+		"Your invitations",
+		`${signedIn}
+${cards.length > 0 ? cards.join("\n") : "<p>No invitations are waiting for you.</p>"}
+<h2>Your companies</h2>
+<ul>
+${memberOf.join("\n")}
+</ul>
+<p class="muted">To work in a company you just joined, connect Stockroom again in your AI app and choose it.</p>`,
+		undefined,
+	);
 }
 
 /** /select-company: shown only when the user belongs to more than one company. */
@@ -215,7 +296,7 @@ export async function renderSelectCompany(request: Request): Promise<Response> {
 	const session = await auth.api.getSession({ headers: request.headers });
 	if (!session) return missingRequest();
 
-	const companies = await companiesFor(session.user.id);
+	const companies = await companiesOf(session.user.id);
 	const options = companies
 		.map(
 			(c, i) => `<label><input type="radio" name="organizationId" value="${escapeHtml(c.id)}"${i === 0 ? " checked" : ""}> ${escapeHtml(c.name)} <span class="muted">(${escapeHtml(c.role)})</span></label>`,
@@ -269,7 +350,7 @@ export async function renderConsent(request: Request): Promise<Response> {
 	if (!client) return missingRequest();
 	const appName = client.name || "An app";
 
-	const companies = await companiesFor(session.user.id);
+	const companies = await companiesOf(session.user.id);
 	const active = (session.session as Record<string, unknown>).activeOrganizationId;
 	const company = companies.length === 1 ? companies[0] : companies.find((c) => c.id === active);
 

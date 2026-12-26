@@ -9,6 +9,17 @@ export function toolError(text: string): CallToolResult {
 }
 
 /**
+ * The refusal for anyone who isn't an admin, or undefined for an admin. An
+ * admin tool calls this first. The role was read from D1 for this request, so a
+ * demoted admin is refused on their next call.
+ */
+export function adminOnly(ctx: Pick<TenantContext, "role">, action: string): CallToolResult | undefined {
+	if (ctx.role === "admin") return undefined;
+	// A 403-style refusal the model can explain, not an exception.
+	return toolError(`Forbidden (403): only company admins can ${action}. You are a member of this company, so nothing was done. Ask one of its admins.`);
+}
+
+/**
  * Runs one tool call and logs one line about it. Every tool does all of its
  * work inside this, so none can forget the log or leak an exception.
  *
@@ -24,7 +35,7 @@ export function toolError(text: string): CallToolResult {
 export type RunTool = (tool: ToolName, whatToDo: string, body: () => Promise<CallToolResult>) => Promise<CallToolResult>;
 
 /** Makes the runner for one request. `ran` collects the tools that started. */
-export function toolRunner(ctx: Pick<TenantContext, "orgId" | "userId" | "clientId" | "requestId">,ran: ToolName[] = []): RunTool {
+export function toolRunner(ctx: Pick<TenantContext, "orgId" | "userId" | "clientId" | "requestId">, ran: ToolName[] = []): RunTool {
 	return async (tool, whatToDo, body) => {
 		ran.push(tool);
 		const started = Date.now();

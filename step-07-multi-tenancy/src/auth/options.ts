@@ -1,6 +1,7 @@
 import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
 import type { BetterAuthOptions, Session, User } from "better-auth";
+import { APIError } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
 import { fetchClientMetadataResource } from "./cimd-fetch.ts";
 
@@ -30,12 +31,43 @@ export const AUTH_BASE_PATH = "/api/auth";
 export const SIGN_IN_PAGE = "/sign-in";
 export const SELECT_COMPANY_PAGE = "/select-company";
 export const CONSENT_PAGE = "/consent";
+export const INVITATIONS_PAGE = "/invitations";
 
 /** The MCP endpoint, the one "protected resource" tokens are made for. */
 export const MCP_PATH = "/mcp";
 
 /** The access-token claim that carries the company chosen at sign-in. */
 export const ORG_CLAIM = "org_id";
+
+/**
+ * The organization plugin's routes that are switched off. Our pages use only
+ * set-active, accept-invitation and reject-invitation. Everything else goes
+ * through our tools, so there is one set of rules, not two. For example, "leave"
+ * would keep the person's tokens, and through "update-member-role" an admin
+ * could become an owner and delete the company, leaving its sales behind.
+ * test/members.test.ts fails if an upgrade adds a route that is on neither list.
+ */
+export const DISABLED_COMPANY_ROUTES = [
+	"cancel-invitation",
+	"check-slug",
+	"create",
+	"delete",
+	"get-active-member",
+	"get-active-member-role",
+	"get-full-organization",
+	"get-invitation",
+	"get-organization",
+	"has-permission",
+	"invite-member",
+	"leave",
+	"list",
+	"list-invitations",
+	"list-members",
+	"list-user-invitations",
+	"remove-member",
+	"update",
+	"update-member-role",
+].map((name) => `/organization/${name}`);
 
 type SessionLike = Session & Record<string, unknown>;
 type UserLike = User & Record<string, unknown>;
@@ -51,6 +83,10 @@ export interface CompanyPolicy {
 	needsCompanyChoice(input: { user: UserLike; session: SessionLike; isContinuation: boolean }): Promise<boolean>;
 	/** The company this connection is for. Its ID becomes the token's org_id. */
 	companyForConsent(input: { user: UserLike; session: SessionLike }): Promise<string>;
+	/** True while the user belongs to the company. Checked whenever a token is made. */
+	isMember(userId: string, orgId: string): Promise<boolean>;
+	/** Why this invitation can't be accepted any more, or undefined if it can. */
+	invitationProblem(input: { userId: string; inviterId: string; orgId: string }): Promise<string | undefined>;
 }
 
 export interface AuthSetup {
@@ -104,7 +140,7 @@ export function buildAuthOptions(setup: AuthSetup) {
 		// The jwt() plugin's /token route hands out session JWTs, which share
 		// the access tokens' signing key. Turning it off means a session JWT can
 		// never be passed off as an access token.
-		disabledPaths: ["/token"],
+		disabledPaths: ["/token", ...DISABLED_COMPANY_ROUTES],
 
 		databaseHooks: {
 			user: {
@@ -127,6 +163,21 @@ export function buildAuthOptions(setup: AuthSetup) {
 			organization({
 				creatorRole: "admin",
 				allowUserToCreateOrganization: false,
+				// Anyone can sign up with an address that isn't theirs, so matching
+				// the invited email proves nothing until that email is verified.
+				// Better Auth's default doesn't ask for that with IDs like ours.
+				requireEmailVerificationOnInvitation: true,
+				organizationHooks: {
+					// Rights can change between inviting and accepting: look again.
+					beforeAcceptInvitation: async ({ invitation, user }) => {
+						const problem = await setup.companies.invitationProblem({
+							userId: user.id,
+							inviterId: invitation.inviterId,
+							orgId: invitation.organizationId,
+						});
+						if (problem) throw new APIError("FORBIDDEN", { message: problem });
+					},
+				},
 			}),
 
 			// The OAuth 2.1 authorization server for our MCP server. It is built
@@ -167,7 +218,16 @@ export function buildAuthOptions(setup: AuthSetup) {
 				// The chosen company goes into the access token. Prompt 5 reads it
 				// from the verified token; no tool ever takes it as input. The role
 				// is NOT put here: it is looked up on every request instead.
-				customAccessTokenClaims: ({ referenceId }) => (referenceId ? { [ORG_CLAIM]: referenceId } : {}),
+				//
+				// This runs for every new token, also when one is refreshed. Someone
+				// who was removed gets none, even if they were half-way through.
+				customAccessTokenClaims: async ({ user, referenceId }) => {
+					if (!referenceId) return {};
+					if (!user || !(await setup.companies.isMember(user.id, referenceId))) {
+						throw new APIError("BAD_REQUEST", { error: "invalid_grant", error_description: "You are no longer a member of this company." });
+					}
+					return { [ORG_CLAIM]: referenceId };
+				},
 			}),
 
 			// Choice 3: Client ID Metadata Documents, the spec's preferred way

@@ -26,6 +26,8 @@ export const auth = betterAuth(
 			companyForConsent: async () => {
 				throw new Error("The CLI never signs anyone in.");
 			},
+			isMember: async () => false,
+			invitationProblem: async () => undefined,
 		},
 	}),
 );

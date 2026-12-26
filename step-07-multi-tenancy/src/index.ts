@@ -1,7 +1,7 @@
 import { requireMcpAuth } from "@better-auth/mcp";
 import { createMcpHandler } from "agents/mcp/server";
 import { auth, MCP_RESOURCE } from "./auth/index.ts";
-import { AUTH_BASE_PATH, CONSENT_PAGE, MCP_PATH, SALES_SCOPE, SELECT_COMPANY_PAGE, SIGN_IN_PAGE } from "./auth/options.ts";
+import { AUTH_BASE_PATH, CONSENT_PAGE, INVITATIONS_PAGE, MCP_PATH, SALES_SCOPE, SELECT_COMPANY_PAGE, SIGN_IN_PAGE } from "./auth/options.ts";
 import {
 	isAccessToken,
 	notAnAccessTokenResponse,
@@ -11,7 +11,7 @@ import {
 	toAuthInfo,
 } from "./auth/token.ts";
 import { logCall, logCallsNotRun, toolsAskedFor } from "./call-log.ts";
-import { renderConsent, renderSelectCompany, renderSignIn } from "./pages.ts";
+import { renderConsent, renderInvitations, renderSelectCompany, renderSignIn } from "./pages.ts";
 import { createServer } from "./server.ts";
 import { resolveTenant } from "./tenant/context.ts";
 
@@ -82,11 +82,13 @@ const protectedMcp = requireMcpAuth(
 	{ resource: MCP_RESOURCE, requiredScopes: [SALES_SCOPE] },
 );
 
-// Our sign-in pages, shown in the browser while Claude or ChatGPT connect.
+// Our pages: three shown in the browser while Claude or ChatGPT connect, and
+// one where an invited person accepts.
 const PAGES: Record<string, (request: Request) => Response | Promise<Response>> = {
 	[SIGN_IN_PAGE]: renderSignIn,
 	[SELECT_COMPANY_PAGE]: renderSelectCompany,
 	[CONSENT_PAGE]: renderConsent,
+	[INVITATIONS_PAGE]: renderInvitations,
 };
 
 export default {

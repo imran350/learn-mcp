@@ -1,9 +1,10 @@
 import type { JWTPayload } from "jose";
 import { z } from "zod";
-import { auth } from "../auth/index.ts";
+import { storedRole } from "../auth/index.ts";
 import { ORG_CLAIM } from "../auth/options.ts";
 import { readRoute } from "../db/client.ts";
 import { errorCode } from "../error-code.ts";
+import { ROLES, toRole } from "./roles.ts";
 import { DEDICATED_BINDINGS, TIERS, type TenantRoute } from "./route.ts";
 
 /**
@@ -25,9 +26,6 @@ import { DEDICATED_BINDINGS, TIERS, type TenantRoute } from "./route.ts";
  * Membership decides which company's data a call may touch. The role decides
  * what the call may do there.
  */
-
-export const ROLES = ["member", "admin"] as const;
-export type Role = (typeof ROLES)[number];
 
 const tenantContextSchema = z
 	.strictObject({
@@ -60,31 +58,6 @@ export interface TenantRejection {
 	who: { orgId?: string; userId?: string; clientId: string; requestId: string };
 }
 
-/**
- * Better Auth's organization plugin stores roles as text, possibly several
- * separated by commas. This server has two: admin and member. The plugin's own
- * default creator role, owner, counts as admin; anything else is refused.
- */
-export function toRole(stored: string): Role | undefined {
-	const roles = new Set(stored.split(",").map((r) => r.trim()));
-	if (roles.has("admin") || roles.has("owner")) return "admin";
-	if (roles.has("member")) return "member";
-	return undefined;
-}
-
-/** The user's current role in one company, read fresh from D1. */
-async function currentRole(userId: string, orgId: string): Promise<string | undefined> {
-	const { adapter } = await auth.$context;
-	const membership = await adapter.findOne<{ role: string }>({
-		model: "member",
-		where: [
-			{ field: "userId", value: userId },
-			{ field: "organizationId", value: orgId },
-		],
-	});
-	return membership?.role;
-}
-
 export async function resolveTenant(claims: JWTPayload): Promise<TenantContext | TenantRejection> {
 	const userId = typeof claims.sub === "string" && claims.sub ? claims.sub : undefined;
 	const claimed = claims[ORG_CLAIM];
@@ -99,7 +72,7 @@ export async function resolveTenant(claims: JWTPayload): Promise<TenantContext |
 		return refuse("no_company", "This connection isn't linked to a company. Disconnect Stockroom in your AI app and connect it again.");
 	}
 
-	const stored = await currentRole(userId, orgId);
+	const stored = await storedRole(userId, orgId);
 	if (stored === undefined) {
 		// The membership is gone: the user was removed from the company (or the
 		// user or company was deleted) after this token was issued.

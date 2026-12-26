@@ -6,9 +6,14 @@ import { toolContext } from "./tools/context.ts";
 import { registerCreateOrder } from "./tools/create-order.ts";
 import { registerDescribeSchema } from "./tools/describe-schema.ts";
 import { toolRunner } from "./tools/errors.ts";
+import { registerGetCompanySettings } from "./tools/get-company-settings.ts";
 import { registerGetSalesSummary } from "./tools/get-sales-summary.ts";
+import { registerInviteMember } from "./tools/invite-member.ts";
 import { registerListCompanyMembers } from "./tools/list-company-members.ts";
+import { registerListMyCompanies } from "./tools/list-my-companies.ts";
 import { registerListOrders } from "./tools/list-orders.ts";
+import { registerRemoveMember } from "./tools/remove-member.ts";
+import { registerUpdateCompanySettings } from "./tools/update-company-settings.ts";
 import { registerWhoAmI } from "./tools/who-am-i.ts";
 
 /**
@@ -38,9 +43,14 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 
 	// Identity from the verified token and D1, never from the model.
 	registerWhoAmI(server, ctx, run);
-	// Admin-only. Listed for everyone, but the handler checks the user's
+	registerListMyCompanies(server, ctx, run);
+	registerGetCompanySettings(server, ctx, run);
+	// Admin-only. Listed for everyone, but each handler checks the user's
 	// current role on every call: hiding a tool doesn't stop a direct call.
 	registerListCompanyMembers(server, ctx, run);
+	registerInviteMember(server, ctx, run);
+	registerRemoveMember(server, ctx, run);
+	registerUpdateCompanySettings(server, ctx, run);
 
 	// Sales data in Neon. All fixed SQL, all for ctx.orgId. Every tool here
 	// only reads, except create_order.

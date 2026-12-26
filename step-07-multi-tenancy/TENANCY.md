@@ -2,7 +2,7 @@
 
 How Stockroom's sales server keeps its customer companies (tenants) apart, and why. Written on 25 December 2026, before any step 07 code, and updated as each instruction is built. Limits and prices were checked that day and can change.
 
-**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instructions 3 and 4 are built**, so every item marked (3) or (4) is done. Nothing is deployed yet, and no real company is on the enterprise tier yet.
+**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instructions 3, 4 and 5 are built**, so every item marked (3), (4) or (5) is done. Nothing is deployed yet, and no real company is on the enterprise tier yet.
 
 ## Decision
 
@@ -87,7 +87,7 @@ A `tenants` table in the **shared Neon database** (`db/migrations/0010_tenants.s
 - **Read on every request, never cached.** Workers KV can be up to a minute out of date. That is fine for a currency setting. For a tier, it could save an order in the wrong database.
 - **RLS applies to it too.** The Worker's role can read only the caller's own row, and can't change it.
 - **Only an operator script changes a tier**, never a tool: `npm run tenant:set-tier`. It refuses a company that has rows in either database, because changing the tier moves no data.
-- **No row means the shared tier**, because new companies are created at sign-up, in D1. So an enterprise company's row must exist before its data is loaded: run `tenant:set-tier` first, then `db:seed`.
+- **No row means the shared tier**, because new companies are created at sign-up, in D1. So an enterprise company's row must exist before its data is loaded: run `tenant:set-tier` first, then `db:seed`. The same goes for its settings: the script also refuses a company that has saved any.
 - **When in doubt, refuse.** If the lookup fails, or the tier or binding name is unknown, the call is refused with a 503. It never falls back to the shared database. The log says `tier_lookup_failed` or `unknown_route`.
 
 **Why not D1?** The role is already read from D1 on every request, so the tier there would save a query. The bootcamp keeps D1 for sign-in data only, so we follow that. **The cost of this choice:** every request opens the shared database once for the lookup, even `who_am_i`. If that database is down, every company is refused, the enterprise one included.
@@ -112,7 +112,7 @@ Names are built in `src/tenant/names.ts`: `tenantKey(ctx, ...parts)`, `tenantObj
 
 ### Tools
 
-None takes a company or user ID as input, and `test/data-matrix.test.ts` fails if one ever does.
+None takes a company or user ID as input, and `test/data-matrix.test.ts` fails if one ever does. The one exception to its list of banned names is `role` in `invite_member`, which is the invited person's role, not the caller's.
 
 | Tool | Company data it touches | How it gets the company | What changed |
 | --- | --- | --- | --- |
@@ -124,8 +124,15 @@ None takes a company or user ID as input, and `test/data-matrix.test.ts` fails i
 | `create_order` | Neon: **writes** orders and lines, and stores the user's ID | `ctx.forTenant()`, `ctx.userId` | The same (3, 4) |
 | `who_am_i` | D1: the user's email, the company's name | `ctx` | Uses the context (3) |
 | `list_company_members` | D1: members' names and emails. Admins only | `ctx.orgId`, `ctx.role` | Uses the context (3) |
+| `list_my_companies` | D1: the names of the user's own companies and their role in each. No company IDs | `ctx.userId`, `ctx.orgId` | New (5). It says to reconnect to work in another company. No tool changes a token's company |
+| `get_company_settings` | KV's copy, or else Neon: `company_settings` | `tenantKey()`, `ctx.forTenant()` | New (5) |
+| `update_company_settings` | Neon: **writes** `company_settings`, then deletes KV's copy. Admins only | The same, and `ctx.role` | New (5) |
+| `invite_member` | D1: **writes** an invitation. Admins only | `ctx.orgId`, `ctx.userId`, `ctx.role` | New (5) |
+| `remove_member` | D1: **deletes** a membership and that person's tokens and consent for this company, and cancels their invitations. Admins only | The same | New (5) |
 
 Numbers in brackets are the README instruction that makes the change. The enterprise database being down fails only that company's calls. They don't fall back.
+
+An admin tool answers anyone else with "Forbidden (403)". The role is read from D1 on that same call, so a demoted admin is refused on their next one.
 
 ### Resources, prompts and KV
 
@@ -133,7 +140,16 @@ Numbers in brackets are the README instruction that makes the change. The enterp
 | --- | --- | --- |
 | Resources | None | Any added later get the context. Their addresses never name a company |
 | Prompts | None | The same |
-| Workers KV | None | Company settings, under `tenantKey(ctx, "settings")`, cleared on update (5) |
+| Workers KV | A copy of each company's settings, under `org:<orgId>:settings`, deleted on every update | **Done (5).** See below |
+
+### Company settings
+
+A company can set its currency, the month its fiscal year starts and a monthly sales threshold. They are saved in `company_settings` (`0011`) in the company's own database, under the same policy as every other table. `src/settings.ts` is the only code that reads or writes them.
+
+- **The copy in KV can be out of date.** Usually a change shows everywhere within about a minute. If a read and an update cross, or KV fails to delete the copy, the old values can last until the copy expires, after 5 minutes. That is fine for these settings. Roles and tiers are never cached.
+- **The enterprise company's settings are copied into the shared KV namespace too**, under its own key. No sales data goes there. If its contract doesn't allow that, its settings must skip the cache.
+- **If KV is down or holds something invalid,** the server reads Neon.
+- **Nothing acts on the settings yet.** Changing the currency converts nothing. The threshold is for step 15.
 
 ### Database access
 
@@ -149,21 +165,43 @@ Numbers in brackets are the README instruction that makes the change. The enterp
 | Place | Today | Plan |
 | --- | --- | --- |
 | Access token | Carries the company chosen when connecting (`org_id`) | No change. One token, one company |
-| Membership and role | Read from D1 on every request, so a removed or demoted person is stopped on their next call | Moves into the tenant module, with tests (3) |
-| `/select-company` and `/consent` | List only the signed-in user's own companies | No change |
-| Better Auth's own organization routes under `/api/auth/` | Reachable by a signed-in browser, beside our tools | Must follow the same invitation rules as the tools (5) |
+| Membership and role | Read from D1 on every request, so a removed or demoted person is stopped on their next call | **Done (3)** |
+| `/select-company` and `/consent` | List only the signed-in user's own companies | Consent now says that an admin's app can change settings and members (5) |
+| `/invitations` | Shows a signed-in person the invitations to their own verified address, to accept or decline | **New (5)** |
+| New and refreshed tokens | Refused for a company the person is no longer in | **Done (5)** |
+| Better Auth's own organization routes under `/api/auth/` | All switched off, except choosing a company and accepting or declining an invitation, which our pages use | **Done (5).** A test fails if an upgrade adds a route that isn't on either list |
 | Sign-in rate limits | Counted per IP address in D1 | No change |
+
+### Members and invitations
+
+**Inviting.** An admin invites an email address, and it can be accepted for 48 hours. Inviting the same address again renews it. The tool never says whether an address already has an account, unless that person is already in the company. Nothing in the reply lets someone else in: the admin only passes on the address of the `/invitations` page.
+
+**Accepting** needs all of these, on our page and on Better Auth's own route:
+
+1. a signed-in user whose **verified** email is the invited one;
+2. an invitation that is still waiting and hasn't expired;
+3. an inviter who is still an admin of that company.
+
+**The limit: this server sends no email.** It can't send the invitation, and it can't check that an address belongs to the person who signed up with it. So nobody's email is verified until an operator does it by hand: `npm run user:verify-email -- --email <address> --remote`. Run it only after the person has confirmed, *from that mailbox*, that the account is theirs. This stands in for a real verification email, and a paying client would need one before inviting real people.
+
+**Removing** someone deletes their membership first, so their next call gets a 403. Then it cancels invitations to them and deletes their refresh tokens, stored access tokens and consent for this company. Calling it again finishes a removal that stopped half-way. Their other companies aren't touched.
+
+- **The tokens are deleted, not marked as revoked.** Better Auth takes a revoked token that is used again as stolen, and then cancels that person's connections to every company in that app.
+- **An access token they already hold** stays valid until it expires, but every request checks the membership, so it opens nothing.
+- **Admins can't remove themselves,** so a company keeps at least one. Two admins who remove each other at the same moment could still leave none, and an operator would have to fix that.
+- **Removal doesn't ask first.** The tool's description tells the AI app to confirm with the user, which isn't a control. Step 16 adds a real confirmation.
 
 ### Logs
 
 | Log line | What it holds |
 | --- | --- |
 | "Tool call" (`src/call-log.ts`) | One per call: company, user, app, request ID, tool, outcome, time taken, and a code when there is one. The outcome is `ok`, `refused` or `failed` |
+| "Settings cache failed" (`src/settings.ts`) | Company, request ID and an error code |
 | "Database connection dropped" and "Closing the database connection failed" (`src/db/client.ts`) | Company, request ID and an error code |
 
 Calls refused before a tool runs are logged too: a removed member, a failed tier lookup, an unknown tool, or input the schema doesn't allow. A failed tier lookup also logs the database's error code as `cause`. Requests with no valid token aren't, because nobody is known yet.
 
-No log line may ever hold a token, a tool's input or result, SQL, or a row.
+No log line may ever hold a token, a tool's input or result, SQL, a row, or an email address.
 
 ### Operator scripts
 
@@ -173,6 +211,7 @@ These run on our own machine as the database owner, which **skips RLS**.
 | --- | --- |
 | `db:migrate` | Migrates every tenant database in one run, the shared one first, and stops at the first failure. It can't migrate only one, so they can't drift apart (4) |
 | `tenant:set-tier` | The only way to change a tier (4) |
+| `user:verify-email` | Marks one person's email as verified in D1. It refuses if nobody has signed up with it (5) |
 | `db:seed` | Reads the company's tier and loads into that company's own database (4) |
 | `db:connector-password`, `hyperdrive:create` | Work for both databases (4) |
 | `db:explore` | No change. It uses only the demo company and rolls everything back |
@@ -187,10 +226,10 @@ Durable Object names (step 11) come from `tenantObjectName(ctx)`. Queue messages
 | --- | --- | --- | --- |
 | 1 | A `list_orders` cursor didn't record its company or user | There was no leak: the company always comes from the token | **Fixed (3).** It records both, and is refused for anyone else. It isn't signed, because editing it only moves you around your own list |
 | 2 | Successful and refused calls weren't logged, and two error lines didn't name the company | We couldn't tell which company a problem affected | **Fixed (3).** One line per tool call |
-| 3 | **Nobody could accept an invitation.** The server sends no email, so no address is ever verified, but only a verified email may accept | Invitations aren't built yet | Decide at instruction 5 how a test user's email gets verified |
-| 4 | By default, Better Auth's own accept route doesn't ask for a verified email with our kind of invitation ID | Someone could sign up with an address that isn't theirs and accept its invitation, if they had the invitation's ID | Turn on `requireEmailVerificationOnInvitation` (5) |
-| 5 | A removed member's refresh tokens and consent records stay in D1 | They are still refused on every call, because membership is checked each time | Delete both on removal (5) |
-| 6 | No limits per company | One busy company could slow the shared tier | Store the limits with the settings (5), enforce them in step 11 |
+| 3 | **Nobody could accept an invitation.** The server sends no email, so no address was ever verified, but only a verified email may accept | Checking an address by hand doesn't scale, and it depends on the operator doing it properly | **Closed for the bootcamp (5)** with `user:verify-email`. Real email is still missing |
+| 4 | By default, Better Auth's own accept route doesn't ask for a verified email with our kind of invitation ID | None now. Before, someone could sign up with an address that isn't theirs and accept its invitation, if they had the invitation's ID | **Fixed (5)** with `requireEmailVerificationOnInvitation` |
+| 5 | A removed member's refresh tokens and consent records stayed in D1 | None now. They were already refused on every call, because membership is checked each time | **Fixed (5).** Both are deleted on removal, and no new token is made for a company the person isn't in |
+| 6 | No limits per company | One busy company could slow the shared tier | **Still open.** Add the limits beside the settings and enforce them in step 11. An admin must not be able to change them |
 | 7 | No way to close a company | Nothing to close yet | Must cover Neon, KV and D1. Step 07 doesn't ask for it, so it stays open |
 
 ## Test results

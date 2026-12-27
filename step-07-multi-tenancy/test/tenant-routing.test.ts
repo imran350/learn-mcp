@@ -4,8 +4,10 @@ import type { Client } from "pg";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Migration, runMigrations } from "../db/migrate.ts";
 import { migrateAll } from "../db/migrate-all.ts";
+import { type FindCompany, findCompanyWith } from "../db/real-company.ts";
+import { COMPANY_TABLES, findLeftovers, removeLeftovers, totalRows } from "../db/remove-unknown.ts";
 import { seedCompany } from "../db/seed.ts";
-import { changeRoute, companyRoute, type InDatabase } from "../db/tenant-route.ts";
+import { changeRoute, companyRoute, type InDatabase, loadSampleData } from "../db/tenant-route.ts";
 import { TOOL_NAMES, type ToolName } from "../src/call-log.ts";
 import { forTenant } from "../src/db/client.ts";
 import { bindingFor, parseRoute, type TenantRoute } from "../src/tenant/route.ts";
@@ -371,33 +373,36 @@ describe("every tenant database", () => {
 	});
 });
 
-describe("changing a tier, as the operator script does", () => {
-	/** A transaction open on both databases, undone afterwards, with the enterprise binding free to take. */
-	async function undone(run: (inDatabase: InDatabase, clients: { shared: Client; enterprise: Client }) => Promise<void>): Promise<void> {
-		await asOwner(
-			(shared) =>
-				asOwner(async (enterprise) => {
-					await shared.query("BEGIN");
-					await enterprise.query("BEGIN");
-					try {
-						await shared.query("DELETE FROM public.tenants WHERE org_id = $1", [retailer.orgId]);
-						await run((binding, work) => work(binding === "HYPERDRIVE" ? shared : enterprise), { shared, enterprise });
-					} finally {
-						await shared.query("ROLLBACK");
-						await enterprise.query("ROLLBACK");
-					}
-				}, "enterprise"),
-			"shared",
-		);
-	}
+/** A transaction open on both databases, undone afterwards, with the enterprise binding free to take. */
+async function undone(run: (inDatabase: InDatabase, clients: { shared: Client; enterprise: Client }) => Promise<void>): Promise<void> {
+	await asOwner(
+		(shared) =>
+			asOwner(async (enterprise) => {
+				await shared.query("BEGIN");
+				await enterprise.query("BEGIN");
+				try {
+					await shared.query("DELETE FROM public.tenants WHERE org_id = $1", [retailer.orgId]);
+					await run((binding, work) => work(binding === "HYPERDRIVE" ? shared : enterprise), { shared, enterprise });
+				} finally {
+					await shared.query("ROLLBACK");
+					await enterprise.query("ROLLBACK");
+				}
+			}, "enterprise"),
+		"shared",
+	);
+}
 
+/** Says yes to every ID, for the tests that aren't about that. */
+const anyCompany: FindCompany = async (orgId) => ({ name: orgId });
+
+describe("changing a tier, as the operator script does", () => {
 	it("moves a company that has no data yet, and back", SLOW, async () => {
 		await undone(async (inDatabase, { shared }) => {
 			expect(await companyRoute(shared, "org-new")).toEqual(SHARED);
-			expect(await changeRoute(inDatabase, "org-new", ENTERPRISE)).toEqual({ from: SHARED, changed: true });
+			expect(await changeRoute(inDatabase, anyCompany, "org-new", ENTERPRISE)).toEqual({ name: "org-new", from: SHARED, changed: true });
 			expect(await companyRoute(shared, "org-new")).toEqual(ENTERPRISE);
-			expect(await changeRoute(inDatabase, "org-new", ENTERPRISE)).toEqual({ from: ENTERPRISE, changed: false });
-			expect(await changeRoute(inDatabase, "org-new", SHARED)).toEqual({ from: ENTERPRISE, changed: true });
+			expect(await changeRoute(inDatabase, anyCompany, "org-new", ENTERPRISE)).toEqual({ name: "org-new", from: ENTERPRISE, changed: false });
+			expect(await changeRoute(inDatabase, anyCompany, "org-new", SHARED)).toEqual({ name: "org-new", from: ENTERPRISE, changed: true });
 			expect(await companyRoute(shared, "org-new")).toEqual(SHARED);
 		});
 	});
@@ -406,11 +411,11 @@ describe("changing a tier, as the operator script does", () => {
 		await undone(async (inDatabase, { shared, enterprise }) => {
 			await seedCompany(shared, "org-here");
 			await seedCompany(enterprise, "org-there");
-			await expect(changeRoute(inDatabase, "org-here", ENTERPRISE)).rejects.toThrow(/in the HYPERDRIVE database/);
-			await expect(changeRoute(inDatabase, "org-there", ENTERPRISE)).rejects.toThrow(/in the HYPERDRIVE_ENTERPRISE database/);
+			await expect(changeRoute(inDatabase, anyCompany, "org-here", ENTERPRISE)).rejects.toThrow(/in the HYPERDRIVE database/);
+			await expect(changeRoute(inDatabase, anyCompany, "org-there", ENTERPRISE)).rejects.toThrow(/in the HYPERDRIVE_ENTERPRISE database/);
 			// Saved settings count too: they would stay behind.
 			await enterprise.query("INSERT INTO public.company_settings (org_id, currency) VALUES ('org-set', 'PKR')");
-			await expect(changeRoute(inDatabase, "org-set", ENTERPRISE)).rejects.toThrow(/settings\) in the HYPERDRIVE_ENTERPRISE database/);
+			await expect(changeRoute(inDatabase, anyCompany, "org-set", ENTERPRISE)).rejects.toThrow(/settings\) in the HYPERDRIVE_ENTERPRISE database/);
 			expect(await companyRoute(shared, "org-here")).toEqual(SHARED);
 			expect(await companyRoute(shared, "org-there")).toEqual(SHARED);
 		});
@@ -418,8 +423,115 @@ describe("changing a tier, as the operator script does", () => {
 
 	it("refuses the demo company, and anything that isn't a company ID", SLOW, async () => {
 		await undone(async (inDatabase) => {
-			await expect(changeRoute(inDatabase, "demo", ENTERPRISE)).rejects.toThrow(/sample data/);
-			await expect(changeRoute(inDatabase, "org:b", ENTERPRISE)).rejects.toThrow(/isn't a company ID/);
+			await expect(changeRoute(inDatabase, anyCompany, "demo", ENTERPRISE)).rejects.toThrow(/sample data/);
+			await expect(changeRoute(inDatabase, anyCompany, "org:b", ENTERPRISE)).rejects.toThrow(/isn't a company ID/);
 		});
+	});
+});
+
+// It really happened: a placeholder was passed instead of company B's ID. Neon
+// took it, so an ID that nobody has got the enterprise binding and 645 rows.
+describe("an ID that no company has, in the operator scripts", () => {
+	const PLACEHOLDER = "PASTE-B-ID-FROM-CHATGPT";
+	/** The scripts' own lookup, on the tests' sign-in database. */
+	const find = findCompanyWith((sql, params) => env.AUTH_DB.prepare(sql).bind(...params).raw());
+
+	it("isn't found, however close it is to a real one", SLOW, async () => {
+		expect(await find(small.orgId)).toEqual({ name: expect.stringMatching(/company$/) });
+		for (const wrong of [PLACEHOLDER, small.orgId.toLowerCase(), `${small.orgId} `, small.orgId.slice(0, -1), small.userId, "demo", "%", ""]) {
+			expect(await find(wrong), wrong).toBeUndefined();
+		}
+	});
+
+	it("is refused by tenant:set-tier and db:seed before Neon is opened", SLOW, async () => {
+		const inDatabase = vi.fn();
+		await expect(changeRoute(inDatabase, find, PLACEHOLDER, ENTERPRISE)).rejects.toThrow(`No company has the ID "${PLACEHOLDER}"`);
+		await expect(loadSampleData(inDatabase, find, PLACEHOLDER)).rejects.toThrow(`No company has the ID "${PLACEHOLDER}"`);
+		// Not being able to look is not the same as finding nothing, and stops everything too.
+		const broken: FindCompany = async () => {
+			throw new Error("not signed in");
+		};
+		await expect(changeRoute(inDatabase, broken, small.orgId, ENTERPRISE)).rejects.toThrow("not signed in");
+		await expect(loadSampleData(inDatabase, broken, small.orgId)).rejects.toThrow("not signed in");
+		await expect(removeLeftovers(inDatabase, broken, small.orgId, 1)).rejects.toThrow("not signed in");
+		expect(inDatabase).not.toHaveBeenCalled();
+	});
+
+	it("doesn't get in the way of a real company, which is loaded into its own database", SLOW, async () => {
+		const { orgId } = await connectNewUser();
+		await undone(async (inDatabase, { shared }) => {
+			expect(await changeRoute(inDatabase, find, orgId, ENTERPRISE)).toMatchObject({ name: (await find(orgId))?.name, changed: true });
+			expect(await loadSampleData(inDatabase, find, orgId)).toMatchObject({ binding: "HYPERDRIVE_ENTERPRISE", seeded: true, counts: { orders: 125 } });
+			expect((await shared.query("SELECT 1 FROM public.orders WHERE org_id = $1", [orgId])).rows).toEqual([]);
+		});
+	});
+
+	it("can be cleaned up without touching anyone else", SLOW, async () => {
+		const next = await connectNewUser();
+		await undone(async (inDatabase, clients) => {
+			/** Every row of three companies that must stay as they are. */
+			const others = async () => {
+				const hashes: unknown[] = [];
+				for (const client of [clients.shared, clients.enterprise]) {
+					for (const table of COMPANY_TABLES) {
+						const sql = `SELECT count(*)::int AS n, md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS hash FROM ${table} t WHERE org_id = ANY ($1)`;
+						hashes.push((await client.query(sql, [["demo", small.orgId, retailer.orgId]])).rows[0]);
+					}
+				}
+				return hashes;
+			};
+			// The mistake, as it was made.
+			await changeRoute(inDatabase, anyCompany, PLACEHOLDER, ENTERPRISE);
+			await loadSampleData(inDatabase, anyCompany, PLACEHOLDER);
+			const before = await others();
+			// It holds the binding, so the real company can't have it.
+			await clients.shared.query("SAVEPOINT taken");
+			await expect(changeRoute(inDatabase, find, next.orgId, ENTERPRISE)).rejects.toThrow(/tenants_binding|duplicate key/);
+			await clients.shared.query("ROLLBACK TO SAVEPOINT taken");
+
+			const leftovers = await findLeftovers(inDatabase, find, PLACEHOLDER);
+			const there = (table: string, rows: number) => ({ binding: "HYPERDRIVE_ENTERPRISE", table, rows });
+			expect(leftovers).toEqual([
+				there("public.order_items", 251),
+				there("public.orders", 125),
+				there("public.products", 11),
+				there("public.categories", 4),
+				there("public.customers", 9),
+				there("staging.flat_sales", 245),
+				{ binding: "HYPERDRIVE", table: "public.tenants", rows: 1 },
+			]);
+			// A different number means that something changed since the preview.
+			await expect(removeLeftovers(inDatabase, find, PLACEHOLDER, 645)).rejects.toThrow("has 646 rows, not 645");
+			expect(await findLeftovers(inDatabase, find, PLACEHOLDER)).toEqual(leftovers);
+
+			expect(await removeLeftovers(inDatabase, find, PLACEHOLDER, totalRows(leftovers))).toEqual(leftovers);
+			expect(await findLeftovers(inDatabase, find, PLACEHOLDER)).toEqual([]);
+			expect(await others()).toEqual(before);
+			expect(await changeRoute(inDatabase, find, next.orgId, ENTERPRISE)).toMatchObject({ changed: true });
+		});
+	});
+
+	it("is the only thing the cleanup accepts: never a real company, or the demo one", SLOW, async () => {
+		const inDatabase = vi.fn();
+		for (const { orgId } of [small, retailer]) {
+			await expect(findLeftovers(inDatabase, find, orgId)).rejects.toThrow("is a real company");
+			await expect(removeLeftovers(inDatabase, find, orgId, 1)).rejects.toThrow("is a real company");
+		}
+		await expect(removeLeftovers(inDatabase, find, "demo", 1)).rejects.toThrow("sample data");
+		expect(inDatabase).not.toHaveBeenCalled();
+	});
+
+	it("is cleaned out of every table that has companies in it", SLOW, async () => {
+		for (const database of ["shared", "enterprise"] as const) {
+			const { rows } = await asOwner(
+				(client) =>
+					client.query(
+						`SELECT table_schema || '.' || table_name AS name FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+						  WHERE column_name = 'org_id' AND table_type = 'BASE TABLE' ORDER BY 1`,
+					),
+				database,
+			);
+			expect(rows.map((r) => r.name), database).toEqual([...COMPANY_TABLES].sort());
+		}
 	});
 });

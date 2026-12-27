@@ -1,7 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { authDatabase } from "./auth-db.ts";
 
 /**
  * npm run user:verify-email -- --email <address> --remote
@@ -24,34 +22,11 @@ const email = values.email?.trim().toLowerCase();
 if (!email?.includes("@")) throw new Error("Say whose address, for example: -- --email person@example.com --remote");
 if (Boolean(values.remote) === Boolean(values.local)) throw new Error("Say which database: --remote for the live one, or --local.");
 
-const ROOT = join(import.meta.dirname, "..");
-// Read from the Worker's config, so this can't point at another step's users.
-const databaseId = /AUTH_DB: bindings\.d1\(\{ id: "([0-9a-f-]{36})" \}\)/.exec(readFileSync(join(ROOT, "cloudflare.config.ts"), "utf8"))?.[1];
-if (!databaseId) throw new Error("Can't find the AUTH_DB database ID in cloudflare.config.ts.");
-
-const result = spawnSync(
-	process.execPath,
-	[
-		join(ROOT, "node_modules", "cf", "bin", "cf"),
-		"d1",
-		// Not "query": that one can't reach the local database.
-		"raw",
-		databaseId,
-		"--body",
-		JSON.stringify({
-			// The address is a parameter, never pasted into the SQL. It is unique, so this changes one user or none.
-			sql: `UPDATE "user" SET "emailVerified" = 1, "updatedAt" = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE "email" = ? RETURNING "id"`,
-			params: [email],
-		}),
-		...(values.local ? ["--local"] : []),
-	],
-	{ cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-);
-if (result.status !== 0) throw new Error(`cf d1 raw failed, so check the user before trying again:\n${result.stdout}\n${result.stderr}`);
-
-const [answer] = JSON.parse(result.stdout) as { results?: { rows?: unknown[][] } }[];
-const changed = answer?.results?.rows?.length;
 const where = values.local ? "local" : "live";
-if (changed === 1) console.log(`Verified: ${email} in the ${where} sign-in database. They can now accept invitations.`);
-else if (changed === 0) throw new Error(`Nobody has signed up as ${email} in the ${where} sign-in database, so nothing was changed.`);
-else throw new Error(`cf gave an answer this script doesn't understand, so check the user by hand:\n${result.stdout}`);
+// The address is unique, so this changes one user or none.
+const changed = await authDatabase(where)(
+	`UPDATE "user" SET "emailVerified" = 1, "updatedAt" = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE "email" = ? RETURNING "id"`,
+	[email],
+);
+if (changed.length === 0) throw new Error(`Nobody has signed up as ${email} in the ${where} sign-in database, so nothing was changed.`);
+console.log(`Verified: ${email} in the ${where} sign-in database. They can now accept invitations.`);

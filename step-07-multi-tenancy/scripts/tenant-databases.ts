@@ -1,4 +1,5 @@
 import type { SqlClient } from "../db/migrate.ts";
+import type { InDatabase } from "../db/tenant-route.ts";
 import { type DatabaseBinding, DEDICATED_BINDINGS, SHARED_BINDING } from "../src/tenant/route.ts";
 import { connect, ensureDatabase, migratableBranch, type NeonProject, neonFromEnv, withDatabase } from "./db-node.ts";
 import { MAIN_DATABASE } from "./neon.ts";
@@ -38,6 +39,9 @@ const PLACES: Record<string, Record<DatabaseBinding, Place>> = {
 /** The shared database first: it holds the tenants table that points at the others. */
 export const ALL_BINDINGS: readonly DatabaseBinding[] = [SHARED_BINDING, ...DEDICATED_BINDINGS];
 
+/** What to call one of a branch's databases in a script's output. */
+export const databaseName = (branch: string | undefined, binding: DatabaseBinding): string => PLACES[branch ?? ""]?.[binding].name ?? binding;
+
 export interface TenantDatabase {
 	binding: DatabaseBinding;
 	name: string;
@@ -74,3 +78,6 @@ export async function inTransaction<T>({ ownerUrl }: TenantDatabase, run: (clien
 		await client.end();
 	}
 }
+
+/** inTransaction(), for whichever of a branch's databases is asked for. */
+export const inDatabaseOn = (branch: string | undefined): InDatabase => async (binding, run) => inTransaction(await tenantDatabase(branch, binding), run);

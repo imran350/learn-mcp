@@ -2,7 +2,7 @@
 
 How Stockroom's sales server keeps its customer companies (tenants) apart, and why. Written on 25 December 2026, before any step 07 code, and updated as each instruction is built. Limits and prices were checked that day and can change.
 
-**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instructions 3, 4, 5 and 7 are done**, so every item marked (3), (4) or (5) is built, and [Test results](#test-results) has the attacks we tried. Instruction 6, single sign-on, is optional and isn't built. Nothing is deployed yet, and no real company is on the enterprise tier yet.
+**Status:** sections 1 to 3 are decided. Sections 4 and 5 are the plan for the step README's instructions 3 to 7. **Instructions 3, 4, 5, 7 and 8 are done**, so every item marked (3), (4), (5) or (8) is built, and [Test results](#test-results) has the attacks we tried. Instruction 6, single sign-on, is optional and isn't built. The server was deployed on 27 December 2026 and tested with two real sign-ups, one company on each tier: see [Live test](#live-test-27-december-2026).
 
 ## Decision
 
@@ -210,9 +210,10 @@ These run on our own machine as the database owner, which **skips RLS**.
 | Script | What it does |
 | --- | --- |
 | `db:migrate` | Migrates every tenant database in one run, the shared one first, and stops at the first failure. It can't migrate only one, so they can't drift apart (4) |
-| `tenant:set-tier` | The only way to change a tier (4) |
+| `tenant:set-tier` | The only way to change a tier (4). Refuses an ID that no company in D1 has (8) |
 | `user:verify-email` | Marks one person's email as verified in D1. It refuses if nobody has signed up with it (5) |
-| `db:seed` | Reads the company's tier and loads into that company's own database (4) |
+| `db:seed` | Reads the company's tier and loads into that company's own database (4). Refuses an ID that no company in D1 has (8) |
+| `tenant:remove-unknown` | Removes data saved under an ID that no company has. It shows the rows first, and deletes only if the number is still the same. It refuses a real company (8) |
 | `db:connector-password`, `hyperdrive:create` | Work for both databases (4) |
 | `db:explore` | No change. It uses only the demo company and rolls everything back |
 
@@ -224,13 +225,14 @@ Durable Object names (step 11) come from `tenantObjectName(ctx)`. Queue messages
 
 | # | Gap | Risk today | Fix |
 | --- | --- | --- | --- |
-| 1 | A `list_orders` cursor didn't record its company or user | There was no leak: the company always comes from the token | **Fixed (3).** It records both, and is refused for anyone else. It isn't signed, because editing it only moves you around your own list |
+| 1 | A `list_orders` cursor didn't record its company or user | There was no leak: the company always comes from the token | **Fixed (3).** It records both, and is refused for anyone else. It isn't signed, because editing it only moves you around your own list. It isn't encrypted either: anyone who sees one can read the company's and user's IDs in it. Those open nothing, but keep cursors out of public screenshots |
 | 2 | Successful and refused calls weren't logged, and two error lines didn't name the company | We couldn't tell which company a problem affected | **Fixed (3).** One line per tool call |
 | 3 | **Nobody could accept an invitation.** The server sends no email, so no address was ever verified, but only a verified email may accept | Checking an address by hand doesn't scale, and it depends on the operator doing it properly | **Closed for the bootcamp (5)** with `user:verify-email`. Real email is still missing |
 | 4 | By default, Better Auth's own accept route doesn't ask for a verified email with our kind of invitation ID | None now. Before, someone could sign up with an address that isn't theirs and accept its invitation, if they had the invitation's ID | **Fixed (5)** with `requireEmailVerificationOnInvitation` |
 | 5 | A removed member's refresh tokens and consent records stayed in D1 | None now. They were already refused on every call, because membership is checked each time | **Fixed (5).** Both are deleted on removal, and no new token is made for a company the person isn't in |
 | 6 | No limits per company | One busy company could slow the shared tier | **Still open.** Add the limits beside the settings and enforce them in step 11. An admin must not be able to change them |
 | 7 | No way to close a company | Nothing to close yet | Must cover Neon, KV and D1. Step 07 doesn't ask for it, so it stays open |
+| 8 | `tenant:set-tier` and `db:seed` took any ID. On 27 December 2026 a placeholder was passed instead of a company's ID. It got the enterprise binding, which only one company can have, and 645 rows of sample data | None now. No real company's data was shown or changed | **Fixed (8).** Both look the company up in D1 before they open Neon, and stop if they can't |
 
 ## Test results
 
@@ -278,9 +280,32 @@ Seven bugs were planted one at a time, in memory only. All seven were caught:
 
 ### What this doesn't prove
 
-- **The two Neon projects are really separate.** In the tests, both databases are on one test branch. Instruction 8 checks the deployed server.
+- **The two Neon projects are really separate.** In the tests, both databases are on one test branch. The live test below used the real ones.
 - **How KV behaves between locations.** The tests' KV has no delay. See "Company settings" for what the delay can do.
 - **That every query has its company filter.** RLS hides a missing one from this suite, so `query-check` must keep passing too.
+
+### Live test, 27 December 2026
+
+On the deployed server, with two accounts in Claude and ChatGPT. Owner A's company is on the shared tier, and Owner B's is on the enterprise tier. Both started with the same 125 sample orders. [NOTES.md](NOTES.md) has the order details and the screenshots.
+
+| What was tried | Result |
+| --- | --- |
+| Each owner lists orders and settings | A sees 126 orders, in PKR. B sees 127, in USD. Both have an order SO-2026-0126, for different customers |
+| The same with the two apps swapped | Each app shows only the company of the person signed in |
+| Each company's `list_orders` cursor used on the other's connection | Refused both ways: "That cursor was made for a different connection, so it can't be used here." |
+| B is invited to A's company, has their email verified by hand, and accepts | B is an admin of their own company and a member of A's |
+| B reconnects and picks each company in turn | Both work, and the picker doesn't loop |
+
+**Which database each company reached,** from Hyperdrive's query counts:
+
+| When | `learn-mcp-step-07` (shared) | `learn-mcp-step-07-enterprise` |
+| --- | --- | --- |
+| After only A had used the server | 240 | **0** |
+| After B had used it too | 304 | **50** |
+
+A's calls never reached the enterprise database, and B's did. The shared count rose too, because every company's tier is looked up there (section 3).
+
+**This is a small test.** It covers the main paths with two people, not the 920 attempts above. Removing a member was tested only by the suite, not live.
 
 ## Sources
 

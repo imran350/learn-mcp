@@ -1,7 +1,8 @@
-import { bindingFor, type DatabaseBinding, parseRoute, ROUTE_SQL, type TenantRoute } from "../src/tenant/route.ts";
+import { bindingFor, type DatabaseBinding, parseRoute, ROUTE_SQL, SHARED_BINDING, type TenantRoute } from "../src/tenant/route.ts";
 import { DEMO_ORG, setCompany } from "./company.ts";
 import type { SqlClient } from "./migrate.ts";
-import { countRows } from "./seed.ts";
+import { type FindCompany, requireCompany } from "./real-company.ts";
+import { countRows, seedCompany } from "./seed.ts";
 
 /** A company's route, for the operator scripts. Call it inside a transaction on the shared database. */
 export async function companyRoute(shared: SqlClient, orgId: string): Promise<TenantRoute> {
@@ -21,15 +22,25 @@ export type InDatabase = <T>(binding: DatabaseBinding, run: (client: SqlClient) 
  * one it would join. Changing the tier moves no data: rows left behind would
  * vanish from the company's view, and old rows ahead would appear in it. Reading
  * the new database also proves it is there and migrated before anyone is sent to it.
+ *
+ * It also refuses an ID that no company has. That row would do nothing except
+ * hold on to the binding, which only one company can have.
  */
-export async function changeRoute(inDatabase: InDatabase, orgId: string, route: TenantRoute): Promise<{ from: TenantRoute; changed: boolean }> {
+export async function changeRoute(
+	inDatabase: InDatabase,
+	find: FindCompany,
+	orgId: string,
+	route: TenantRoute,
+): Promise<{ name: string; from: TenantRoute; changed: boolean }> {
 	if (!/^[A-Za-z0-9_-]{1,128}$/.test(orgId)) throw new Error("That isn't a company ID. Use the companyId that who_am_i returns.");
 	if (orgId === DEMO_ORG) throw new Error("The demo company is sample data in every database, so it has no tier.");
+	// Before anything in Neon is opened.
+	const { name } = await requireCompany(find, orgId);
 	const to = bindingFor(route);
 
-	return inDatabase("HYPERDRIVE", async (shared) => {
+	return inDatabase(SHARED_BINDING, async (shared) => {
 		const from = await companyRoute(shared, orgId);
-		if (bindingFor(from) === to) return { from, changed: false };
+		if (bindingFor(from) === to) return { name, from, changed: false };
 
 		for (const binding of [bindingFor(from), to]) {
 			const hasRows = await inDatabase(binding, async (client) => {
@@ -48,6 +59,25 @@ export async function changeRoute(inDatabase: InDatabase, orgId: string, route: 
 			 ON CONFLICT (org_id) DO UPDATE SET tier = excluded.tier, binding = excluded.binding, updated_at = now()`,
 			[orgId, route.tier, route.binding],
 		);
-		return { from, changed: true };
+		return { name, from, changed: true };
 	});
+}
+
+/**
+ * Copies the demo data into a company, in the database its route leads to.
+ * Refuses an ID that no company has, before anything in Neon is opened.
+ */
+export async function loadSampleData(
+	inDatabase: InDatabase,
+	find: FindCompany,
+	orgId: string,
+): Promise<{ name: string; binding: DatabaseBinding; seeded: boolean; counts: Record<string, number> }> {
+	const { name } = await requireCompany(find, orgId);
+	const binding = bindingFor(await inDatabase(SHARED_BINDING, (shared) => companyRoute(shared, orgId)));
+	return inDatabase(binding, async (client) => ({
+		name,
+		binding,
+		seeded: await seedCompany(client, orgId),
+		counts: await countRows(client, orgId),
+	}));
 }

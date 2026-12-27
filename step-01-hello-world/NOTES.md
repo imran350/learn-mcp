@@ -1,4 +1,6 @@
 https://learn-mcp-step-01.imran350.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 0 · at home 4 · total 4
 
 # Step 01 notes: Hello World MCP server
 
@@ -55,6 +57,11 @@ Sign in once, approving in the browser. Your account needs a workers.dev subdoma
 
 - **Claude:** go to **Customize → Connectors**, then **+ Add → Add custom connector**. Paste the URL above and choose **No sign-in**.
 - **ChatGPT:** go to **Plugins**, then **+ → Add custom MCP server**. Use the URL above with **No authentication**, then **Create as a plugin** and install it.
+
+## My decisions
+
+- I raised the time limit of the 20-call test to 20 seconds, because the first calls load the whole server and could pass the 5-second default on a busy machine.
+- I put the `/mcp` path in one constant, so the handler and the router can't disagree.
 
 ## Reflection
 

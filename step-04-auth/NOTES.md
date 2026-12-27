@@ -1,4 +1,6 @@
 https://learn-mcp-step-04.imran350.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 1.5 · at home 5.5 · total 7
 
 # Step 04 notes: Auth with Better Auth and D1
 
@@ -10,7 +12,7 @@ https://learn-mcp-step-04.imran350.workers.dev/mcp
 - ChatGPT signed in with the same account as Claude, so these screenshots don't show isolation between two different people. The tests prove that instead (see Tenant isolation).
 - Without signing in, the live server returns 401 on `/mcp` with a `WWW-Authenticate` header that points to its discovery document, and it serves the protected-resource metadata, auth-server metadata and JWKS.
 
-## Auth design
+## My decisions
 
 - **Email and password sign-in** (minimum 12 characters). It needs no third-party OAuth app to set up, and Better Auth's SSO plugin can be added later for enterprise clients.
 - **Client ID Metadata Documents first, Dynamic Client Registration as a fallback.** The 2026-07-28 spec prefers CIMD. DCR stays on for clients that don't support CIMD yet, and it may only request our scopes. The consent page labels a DCR client "Unverified app" because it named itself.
@@ -61,9 +63,9 @@ Known gaps, not fixed in this step:
 - `npm test`: 5 test files, 64 passed, 1 skipped (the notification-listening test, skipped since step 03).
 - The typecheck is clean.
 
-Defence video: [https://youtu.be/kgM6xYAUqwI]
+Defence video: https://youtu.be/kgM6xYAUqwI
 
-Reflection:
+## Reflection
 - What I learned: Company identity must come only from the verified token, never from tool input. Role is checked in the database on every request, so demotion works immediately.
 - What was hard: Tenant isolation and the security review — ID tokens accepted as access tokens, unsigned OAuth queries, and the CIMD fetcher reaching internal names. Tests proved each fix.
 - What I will learn next: Neon Postgres and schema design, so notes move from KV to a real relational database.

@@ -1,4 +1,6 @@
 https://learn-mcp-step-05.imran350.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 5 · at home 2 · total 7
 
 # Step 05 notes
 
@@ -149,6 +151,10 @@ All three only read, and always answer for the company in the caller's token.
 **How a company stays separate.** Tools use `companyQuery()` in `src/db/client.ts`, which always passes the token's company as `$1` and refuses SQL that doesn't contain `org_id = $1`. That catches a forgotten filter, not a badly written one, so the leak tests sign in as three companies and check every question for each. They fail when the filter is broken on purpose. Row-level security, in step 6, will make Postgres enforce it too.
 
 **Limits.** The data records no currency, so the tools don't name one. In the sheet's totals, `compare_designs` leaves out rows whose cells hold several numbers, and says how many.
+
+## My decisions
+
+- My database design decisions are marked "A decision" (2NF) and "Categories are a design choice" (3NF) in the walkthrough above, and the tools connect with the read-only stockroom_reader role, never the owner.
 
 ## Reflection
 

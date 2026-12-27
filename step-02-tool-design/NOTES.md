@@ -1,4 +1,6 @@
 https://learn-mcp-step-02.imran350.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 0 · at home 1.5 · total 1.5
 
 # Step 02: Tool design, notes
 
@@ -13,7 +15,7 @@ Deployed as the Worker `learn-mcp-step-02`, with the notes in the KV namespace `
 | `create_note` | Saves a new note with a title, text and category, and returns its ID | not idempotent: two calls save two notes |
 | `delete_note` | Permanently deletes one note by its ID and names what it deleted | destructive, idempotent |
 
-## Design choices
+## My decisions
 
 - **Schemas.** One Zod 4 schema per input and output, in `src/notes.ts` and each tool file. Inputs are tight:
   - a title of 1 to 120 characters and a body of 1 to 5,000;

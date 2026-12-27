@@ -1,4 +1,6 @@
 https://learn-mcp-step-03.imran350.workers.dev/mcp
+Route: FDE Hackathon
+Hours: in class 0 · at home 1.5 · total 1.5
 
 # Step 03: Resources and prompts
 
@@ -128,6 +130,11 @@ The tests call the server over MCP the way a client does:
 - **Claude:** I ran the `summarize_notes` prompt from **+** > **Plugins** ("Summarize my notes"). It listed the notes and read the Al-Noor note ([claude.png](claude.png)). Claude's menu showed no way to attach a `note://` resource from this custom connector.
 - **MCP Inspector:** the Resources tab listed the note and the `note://{id}` template, and reading it returned the Markdown note ([inspector-resource.png](inspector-resource.png)).
 - **ChatGPT:** "@Stockroom step 03 Summarize my customer notes" read the note through the connector and summarised it ([chatgpt.png](chatgpt.png)).
+
+## My decisions
+
+- I made the prompt's `tag` accept only the five note categories, because notes have a category, not free-form tags.
+- I capped the resource list at 100 notes, so a big notebook can't flood the attach menu. Any note can still be read by its ID, and `list_notes` pages through all of them.
 
 ## Reflection
 

@@ -73,7 +73,6 @@ describe("the settings cache", () => {
 		await env.SETTINGS_CACHE.put(keyOf(b), JSON.stringify({ currency: "JPY", fiscalYearStartMonth: 4, monthlySalesThreshold: 1 }));
 		expect(await read(b)).toMatchObject({ currency: "JPY" });
 		expect(await read(a)).not.toMatchObject({ currency: "JPY" });
-		await env.SETTINGS_CACHE.delete(keyOf(b));
 	});
 
 	it("is ignored when its copy isn't valid", SLOW, async () => {

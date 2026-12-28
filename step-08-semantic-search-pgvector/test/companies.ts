@@ -3,7 +3,9 @@ import { Client } from "pg";
 import type { SqlClient } from "../db/migrate.ts";
 import { seedCompany } from "../db/seed.ts";
 import { forTenant, type TenantDb, type TenantOptions } from "../src/db/client.ts";
+import { chooseEmbedder, toVector } from "../src/search/embeddings.ts";
 import { type Connection, connectNewUser } from "./helpers.ts";
+import { partOfTest } from "./on-its-own.ts";
 
 // Three signed-in companies that share the same tables:
 //   A has a copy of the demo data (as the demo company does too);
@@ -16,25 +18,40 @@ export const returnsOf = (marker: string): string => `${marker.toLowerCase()}-re
 
 /** Runs queries as a shared-tier company. forTenant() has no default route, so tests must name one too. */
 export const forShared = <T>(ctx: { orgId: string }, run: (db: TenantDb) => Promise<T>, options?: TenantOptions): Promise<T> =>
-	forTenant({ orgId: ctx.orgId, tier: "shared", binding: null }, run, options);
+	partOfTest(() => forTenant({ orgId: ctx.orgId, tier: "shared", binding: null }, run, options));
 
-/** An embedding made by hand, as Postgres reads one: 1,024 numbers, all 0 except the ones given by position. */
-export const madeUpEmbedding = (numbers: Record<number, number>): string => `[${Array.from({ length: 1024 }, (_, i) => numbers[i] ?? 0).join(",")}]`;
+// The embedder the server uses in these tests: it gives texts with the same words
+// nearly the same embedding, and asks no model.
+const embedder = chooseEmbedder("test", () => Promise.reject(new Error("The test embedder asks no model.")));
 
-/** A policy document with one rule per line. Rule 1's embedding points along the first number, rule 2's along the second, and so on. */
+/** The test embedder's embeddings, as Postgres reads them. */
+export const embeddingsOf = async (texts: string[]): Promise<string[]> => (await embedder.embed(texts)).map(toVector);
+
+/** A policy document with one rule per line, ready to be searched. */
 export async function addPolicy(client: SqlClient, orgId: string, documentId: string, rules: string[]): Promise<void> {
 	await client.query("INSERT INTO public.policy_documents (org_id, document_id, title) VALUES ($1, $2, $2)", [orgId, documentId]);
-	for (const [i, rule] of rules.entries()) {
-		await client.query("INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5, 'made-up')", [
-			orgId, documentId, i + 1, rule, madeUpEmbedding({ [i]: 1 }),
-		]);
-	}
+	await client.query(
+		`INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model)
+		 SELECT $1, $2, line, content, embedding::vector, $5 FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS rule (content, embedding, line)`,
+		[orgId, documentId, rules, await embeddingsOf(rules), embedder.model],
+	);
+}
+
+/** Embeds every description a company's products have, as `npm run embed` does. */
+export async function embedProducts(client: SqlClient, orgId: string): Promise<void> {
+	const { rows } = await client.query("SELECT product_id, description FROM public.products WHERE org_id = $1 AND description IS NOT NULL", [orgId]);
+	await client.query(
+		`UPDATE public.products AS p SET description_embedding = e.embedding::vector, description_embedding_model = $4
+		   FROM unnest($2::bigint[], $3::text[]) AS e (product_id, embedding) WHERE p.org_id = $1 AND p.product_id = e.product_id`,
+		[orgId, rows.map((r) => r.product_id), await embeddingsOf(rows.map((r) => String(r.description))), embedder.model],
+	);
 }
 
 /**
  * Company B's data, every name marked: two orders, one of them squeezed into one
  * row of the sheet, and two policies. Every company has the ID "discounts", as
- * they would in real life; only this company has the other one.
+ * they would in real life; only this company has the other one. The policies and
+ * the product descriptions can be searched by meaning.
  */
 export async function addMarkedCompany(client: Client, orgId: string, B: string): Promise<void> {
 	const id = async (sql: string, params: unknown[]) => (await client.query(sql, [orgId, ...params])).rows[0]?.id as string;
@@ -49,6 +66,7 @@ export async function addMarkedCompany(client: Client, orgId: string, B: string)
 	const drill = await id(product, [tools, `${B} Drill`, 1000]);
 	const saw = await id(product, [tools, `${B} Saw`, 500]);
 	await id(product, [tools, `${B} Unsold`, 50]);
+	await embedProducts(client, orgId);
 	const first = await id(order, [shop, `${B}-1`, "2026-03-10"]);
 	const second = await id(order, [mart, `${B}-2`, "2026-04-15"]);
 	await id(line, [first, 1, drill, 2, 900]);
@@ -68,16 +86,18 @@ export async function addMarkedCompany(client: Client, orgId: string, B: string)
  * Runs as this test branch's owner. On Neon that role has BYPASSRLS, so it sees
  * every company's rows: that makes it the judge of what is really there.
  */
-export async function asOwner<T>(run: (client: Client) => Promise<T>, database: "shared" | "enterprise" = "shared"): Promise<T> {
-	const client = new Client({ connectionString: database === "shared" ? env.TEST_OWNER_DATABASE_URL : env.TEST_ENTERPRISE_OWNER_DATABASE_URL });
-	// Closing the socket can emit an "error" event. A query that really fails still rejects.
-	client.on("error", () => {});
-	await client.connect();
-	try {
-		return await run(client);
-	} finally {
-		await client.end();
-	}
+export function asOwner<T>(run: (client: Client) => Promise<T>, database: "shared" | "enterprise" = "shared"): Promise<T> {
+	return partOfTest(async () => {
+		const client = new Client({ connectionString: database === "shared" ? env.TEST_OWNER_DATABASE_URL : env.TEST_ENTERPRISE_OWNER_DATABASE_URL });
+		// Closing the socket can emit an "error" event. A query that really fails still rejects.
+		client.on("error", () => {});
+		await client.connect();
+		try {
+			return await run(client);
+		} finally {
+			await client.end();
+		}
+	});
 }
 
 export async function threeCompanies(): Promise<{ a: Connection; b: Connection; c: Connection }> {
@@ -87,6 +107,7 @@ export async function threeCompanies(): Promise<{ a: Connection; b: Connection; 
 	await asOwner(async (client) => {
 		await client.query("BEGIN");
 		await seedCompany(client, a.orgId);
+		await embedProducts(client, a.orgId);
 		await addMarkedCompany(client, b.orgId, B);
 		await client.query("COMMIT");
 	});

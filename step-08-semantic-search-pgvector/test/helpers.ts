@@ -2,6 +2,7 @@ import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect } from "vitest";
 import worker from "../src/index.ts";
+import { partOfTest } from "./on-its-own.ts";
 
 // Shared helpers for tests that run inside the Workers runtime and call the
 // real Worker from src/index.ts. They sign in the way Claude does, through
@@ -16,7 +17,7 @@ let direct = false;
 
 function call(path: string, init?: RequestInit<IncomingRequestCfProperties>): Promise<Response> {
 	const request = new Request(`${BASE}${path}`, { redirect: "manual", ...init });
-	return Promise.resolve(direct ? worker.fetch(request, env, createExecutionContext()) : exports.default.fetch(request));
+	return partOfTest(() => Promise.resolve(direct ? worker.fetch(request, env, createExecutionContext()) : exports.default.fetch(request)));
 }
 
 /**

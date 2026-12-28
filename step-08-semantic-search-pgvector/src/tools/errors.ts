@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { logCall, type ToolName } from "../call-log.ts";
 import { errorCode } from "../error-code.ts";
+import { EmbeddingError } from "../search/embeddings.ts";
 import type { TenantContext } from "../tenant/context.ts";
 
 /** A tool error the model can read and act on, instead of an exception. */
@@ -24,9 +25,10 @@ export function adminOnly(ctx: Pick<TenantContext, "role">, action: string): Cal
  * work inside this, so none can forget the log or leak an exception.
  *
  * An unexpected failure (Neon unreachable, a dropped connection, a query that
- * failed) becomes a clear, recoverable error. Without this, the SDK would still
- * answer, but with the raw exception text, which tells the model nothing it can
- * act on and can leak internals (table names, SQL, a host name).
+ * failed, an embedding model that didn't answer) becomes a clear, recoverable
+ * error. Without this, the SDK would still answer, but with the raw exception
+ * text, which tells the model nothing it can act on and can leak internals
+ * (table names, SQL, a host name).
  *
  * `whatToDo` tells the model its next step after such a failure. It differs per
  * tool: a read is safe to retry, but after a failed write the model should
@@ -44,7 +46,8 @@ export function toolRunner(ctx: Pick<TenantContext, "orgId" | "userId" | "client
 			result = await body();
 		} catch (error) {
 			logCall(ctx, { tool, outcome: "failed", code: errorCode(error), ms: Date.now() - started });
-			return toolError(`${tool} could not reach the database. ${whatToDo}`);
+			const problem = error instanceof EmbeddingError ? "could not search by meaning" : "could not reach the database";
+			return toolError(`${tool} ${problem}. ${whatToDo}`);
 		}
 		logCall(ctx, { tool, outcome: result.isError ? "refused" : "ok", ms: Date.now() - started });
 		return result;

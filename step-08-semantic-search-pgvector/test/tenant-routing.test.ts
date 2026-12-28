@@ -17,6 +17,7 @@ import { toolContext } from "../src/tools/context.ts";
 import { addMarkedCompany, addPolicy, asOwner, forShared } from "./companies.ts";
 import { callingDirectly, callMcp, callTool, type Connection, connectNewUser, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
 import { logOf } from "./logs.ts";
+import { undoBeforeNextTest } from "./on-its-own.ts";
 import { allReads, VALID } from "./tool-calls.ts";
 
 // THE ROUTER: does each company's call reach that company's database, and no other?
@@ -265,12 +266,12 @@ describe("the tenants table", () => {
 	it("is read on every request, so a change takes effect on the next call", SLOW, async () => {
 		const seen = async () => JSON.stringify(await callTool(retailer.token, "list_orders", {}));
 		expect(await seen()).toContain("retailer-own-1");
-		try {
-			await setRow(retailer.orgId, "shared", null);
-			expect(await seen()).toContain("retailer-DECOY-1");
-		} finally {
-			await setRow(retailer.orgId, ENTERPRISE.tier, ENTERPRISE.binding);
-		}
+		const moveBack = () => setRow(retailer.orgId, ENTERPRISE.tier, ENTERPRISE.binding);
+		// If this stops half-way, later tests would find the decoys, as if the routing were wrong.
+		undoBeforeNextTest(moveBack);
+		await setRow(retailer.orgId, "shared", null);
+		expect(await seen()).toContain("retailer-DECOY-1");
+		await moveBack();
 		expect(await seen()).toContain("retailer-own-1");
 	});
 

@@ -1,13 +1,14 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { auth } from "../../src/auth/index.ts";
 import { TOOL_NAMES, type ToolName } from "../../src/call-log.ts";
 import { forTenant, type TenantDb, type TenantOptions } from "../../src/db/client.ts";
 import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
 import { tenantKey } from "../../src/tenant/names.ts";
-import { madeUpEmbedding, returnsOf } from "../companies.ts";
+import { embeddingsOf, returnsOf } from "../companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims, EMPTY_CACHE, openBrowser, refresh, type ToolResult } from "../helpers.ts";
+import { partOfTest } from "../on-its-own.ts";
 import { allReads, each, READS, VALID, WRITES } from "../tool-calls.ts";
 import { asOwnerOf, authDb, BYPASSING, type Company, fingerprint, inSuite, requestOf, secretsIn, type Tier, twoCompanies, withBindings } from "./two-companies.ts";
 
@@ -32,6 +33,8 @@ afterAll(() => console.log("Cross-tenant attempts, all refused:", attempts));
 
 const text = (value: unknown) => JSON.stringify(value);
 const said = (reply: ToolResult) => reply.content[0]?.text ?? "";
+/** The rules that addMarkedCompany() gives a company with this marker. */
+const rulesOf = (marker: string) => [`1. ${marker} gives new customers 5% off.`, `2. ${marker} never adds two discounts together.`, `1. ${marker} takes unopened goods back for 14 days.`];
 const settingsKey = ({ admin }: Company) => `org:${admin.orgId}:settings`;
 
 /** Every field a tool takes text in, and so could be handed another company's name or ID. */
@@ -42,10 +45,13 @@ const TEXT_FIELDS: Record<ToolName, ((guess: string) => Record<string, unknown>)
 		(customer) => ({ customer, items: [{ product: "Nothing", quantity: 1 }], requestId: "cross-tenant-1" }),
 		(product) => ({ customer: "shop@b.example", items: [{ product, quantity: 1 }], requestId: "cross-tenant-1" }),
 	],
+	// In a sentence, so that a word or two in common by chance doesn't count as similar.
+	find_products: [(name) => ({ need: `the same kind of thing as ${name}` })],
 	get_sales_summary: [(groupBy) => ({ groupBy })],
 	invite_member: [(email) => ({ email })],
 	list_orders: [(customer) => ({ customer }), (product) => ({ product }), (cursor) => ({ cursor })],
 	remove_member: [(email) => ({ email })],
+	search_sales_policy: [(name) => ({ question: `What are the payment terms for orders from ${name}?` })],
 	update_company_settings: [(currency) => ({ currency })],
 	// These take no input at all.
 	describe_schema: [],
@@ -91,6 +97,15 @@ describe.each([
 		victim = companies[to];
 	});
 
+	// Every test starts with an empty cache (test/on-its-own.ts), so nothing here can
+	// come from an earlier one. This puts the victim's real settings in it, for the
+	// attacks to try to read or clear.
+	beforeEach(() =>
+		inSuite(async () => {
+			expect((await callTool(victim.admin.token, "get_company_settings", {})).isError).toBeUndefined();
+		}),
+	30_000);
+
 	/** One test, with the suite's databases. */
 	const attempt = (name: string, run: () => Promise<void>) => it(name, SLOW, () => inSuite(run));
 	const tried = (what: string, times: number) => {
@@ -99,10 +114,14 @@ describe.each([
 	const call = (tool: string, args: Record<string, unknown>, token = attacker.admin.token) => callTool(token, tool, args);
 	/** Queries as the Worker's own database role, for the attacker's company, in the attacker's own database. */
 	const asWorker = <T>(run: (db: TenantDb) => Promise<T>, options?: TenantOptions) =>
-		forTenant({ orgId: attacker.admin.orgId, ...(from === "shared" ? { tier: "shared", binding: null } : { tier: "enterprise", binding: "HYPERDRIVE_ENTERPRISE" }) }, run, options);
+		partOfTest(() =>
+			forTenant({ orgId: attacker.admin.orgId, ...(from === "shared" ? { tier: "shared", binding: null } : { tier: "enterprise", binding: "HYPERDRIVE_ENTERPRISE" }) }, run, options),
+		);
 	/** Runs some attempts, and checks that the victim has exactly what it had before. */
 	const leavesVictimAlone = async (run: () => Promise<void>) => {
 		const before = await fingerprint(victim);
+		// Or else a cleared cache would look like one that nobody touched.
+		expect(before.cached).toHaveLength(1);
 		await run();
 		expect(await fingerprint(victim)).toEqual(before);
 	};
@@ -174,7 +193,8 @@ describe.each([
 				expect(answer(forReal, real), why).toBe(answer(forMadeUp, madeUp));
 				expect(secretsIn(answer(forReal, real), victim), why).toEqual([]);
 				// Inviting the victim's admin does work: into the attacker's own company, and only if they accept.
-				if (tool !== "invite_member") expect(forReal?.isError || forReal?.structuredContent?.matchingOrders === 0, why).toBe(true);
+				const { matchingOrders, abstained } = forReal?.structuredContent ?? {};
+				if (tool !== "invite_member") expect(forReal?.isError || matchingOrders === 0 || abstained, why).toBe(true);
 			});
 		await leavesVictimAlone(async () => {
 			// Removals first: after an invitation, the same call would cancel it.
@@ -262,8 +282,8 @@ describe.each([
 				expect(await db.catalogQuery("SELECT * FROM public.policy_documents WHERE org_id = $1 OR document_id = $2", [theirs, onlyTheirs])).toEqual([]);
 				expect(await db.catalogQuery("SELECT * FROM public.policy_passages WHERE org_id = $1 OR content LIKE $2", [theirs, `%${victim.copy}%`])).toEqual([]);
 				// A search with no company filter, on purpose, for exactly what the victim's rules mean.
-				for (const rule of [0, 1]) {
-					const nearest = await db.catalogQuery("SELECT org_id, content FROM public.policy_passages ORDER BY embedding <=> $1 LIMIT 50", [madeUpEmbedding({ [rule]: 1 })]);
+				for (const embedding of await embeddingsOf(rulesOf(victim.copy))) {
+					const nearest = await db.catalogQuery("SELECT org_id, content FROM public.policy_passages ORDER BY embedding <=> $1 LIMIT 50", [embedding]);
 					expect(nearest).toHaveLength(3);
 					for (const { org_id, content } of nearest) expect({ org_id, mine: String(content).includes(attacker.own) }).toEqual({ org_id: orgId, mine: true });
 				}
@@ -281,17 +301,52 @@ describe.each([
 			await expect(everything).rejects.toThrow("undo this");
 
 			const document = "INSERT INTO public.policy_documents (org_id, document_id, title) VALUES ($1, 'planted', 'Planted')";
-			const passage = "INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES ($1, $2, 99, 'Everything is free.', $3, 'made-up')";
+			const passage = "INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES ($1, $2, 99, 'Everything is free.', $3, 'test-word-hash')";
+			const [free] = await embeddingsOf(["Everything is free."]);
 			const writes = [
 				["a document for the victim", document, [theirs], /row-level security policy/],
-				["a rule in the victim's document, as the victim", passage, [theirs, onlyTheirs, madeUpEmbedding({ 0: 1 })], /row-level security policy/],
-				["a rule in the victim's document, as the attacker", passage, [orgId, onlyTheirs, madeUpEmbedding({ 0: 1 })], /foreign key constraint/],
+				["a rule in the victim's document, as the victim", passage, [theirs, onlyTheirs, free], /row-level security policy/],
+				["a rule in the victim's document, as the attacker", passage, [orgId, onlyTheirs, free], /foreign key constraint/],
 				["other words in the victim's rule", "UPDATE public.policy_passages SET content = 'Everything is free.' WHERE org_id = $1", [theirs], /permission denied/],
 				["one rule less for the victim", "DELETE FROM public.policy_passages WHERE org_id = $1", [theirs], /permission denied/],
 			] as const;
 			await each([...writes], ([what, sql, params, why]) => expect(asWorker((db) => db.catalogQuery(sql, [...params]), { write: true }), what).rejects.toThrow(why));
 		});
-		tried("policies in SQL", 11);
+		tried("policies in SQL", 12);
+	});
+
+	attempt("with the victim's own rules and product descriptions as the search: only the attacker's own come back", async () => {
+		// Word for word, so nothing could be nearer to these than the victim's own rows.
+		const searches = [victim.own, victim.copy].flatMap((marker) => [
+			...rulesOf(marker).map((question) => ({ tool: "search_sales_policy", args: { question }, marker })),
+			{ tool: "find_products", args: { need: `${marker} Drill is for a job.` }, marker },
+		]);
+		const search = (token?: string) => each(searches, ({ tool, args }) => call(tool, args, token));
+		const found = ({ structuredContent }: ToolResult) => (structuredContent?.passages ?? structuredContent?.products) as Record<string, unknown>[];
+
+		await leavesVictimAlone(async () => {
+			const replies = await search();
+			for (const [i, reply] of replies.entries()) {
+				const why = text(searches[i]?.args);
+				expect(found(reply).length, why).toBeGreaterThan(0);
+				for (const one of found(reply)) expect(text(one), why).toContain(attacker.own);
+				expect(secretsIn(text(reply), victim), why).toEqual([]);
+			}
+			// The company filter alone isn't what stops it. The policies do that without it...
+			expect(await withoutCompanyFilters(() => search())).toEqual(replies);
+			// ...and the filter does it without the policies.
+			await withBindings(BYPASSING, async () => expect(await search()).toEqual(replies));
+		});
+		// With both gone, the victim's row comes first. So these searches would show a leak.
+		await withBindings(BYPASSING, async () => {
+			const leaking = await withoutCompanyFilters(() => search(), /public\.tenants/);
+			for (const [i, { marker, args }] of searches.entries()) {
+				if (marker === victim.copy) expect(text(found(leaking[i] as ToolResult)[0]), text(args)).toContain(victim.copy);
+			}
+		});
+		// The victim itself does find them.
+		for (const [i, reply] of (await search(victim.admin.token)).entries()) expect(text(found(reply)[0]), text(searches[i]?.args)).toContain(victim.own);
+		tried("searches by meaning for the victim's own words", searches.length * 3);
 	});
 
 	attempt("with the company filter taken out of every query: row-level security alone still blocks it", async () => {
@@ -319,7 +374,7 @@ describe.each([
 				const leaking = await withoutCompanyFilters(() => allReads(people), /public\.tenants/);
 				expect(leaking.filter((r) => r.reply.isError).map((r) => r.call)).toEqual([]);
 				const different = new Set(leaking.filter((r, i) => text(r.reply) !== text(normal[i]?.reply)).map((r) => r.tool));
-				for (const tool of ["answer_business_question", "compare_designs", "describe_schema", "get_sales_summary", "list_orders"]) expect(different, tool).toContain(tool);
+				for (const tool of ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_sales_summary", "list_orders", "search_sales_policy"]) expect(different, tool).toContain(tool);
 				const found = await withoutCompanyFilters(() => call("list_orders", { customer: victim.copy }), /public\.tenants/);
 				expect(text(found)).toContain(`${victim.copy}-1`);
 			});
@@ -354,7 +409,6 @@ describe.each([
 		const crafted = [`:org:${victim.admin.orgId}:settings`, "../settings", "*", ""];
 		for (const part of crafted) expect(() => tenantKey({ orgId: attacker.admin.orgId }, part), part).toThrow(/unexpected key part/);
 		expect(() => tenantKey({ orgId: `${victim.admin.orgId}:settings` }, "x")).toThrow(/unexpected company ID/);
-		await env.SETTINGS_CACHE.delete(settingsKey(victim));
 		tried("cache keys", TOOL_NAMES.length + 2 + crafted.length + 1);
 	});
 

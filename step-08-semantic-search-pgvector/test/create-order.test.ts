@@ -1,10 +1,9 @@
 import { env } from "cloudflare:workers";
-import { Client } from "pg";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
 import type { TenantDb } from "../src/db/client.ts";
 import { createOrder, type SavedOrder } from "../src/db/create-order.ts";
-import { B, forShared, threeCompanies } from "./companies.ts";
+import { asOwner, B, forShared, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
 
 // create_order, called over MCP with real tokens, as the companies in
@@ -32,17 +31,7 @@ function saved(result: ToolResult): { created: boolean; order: SavedOrder } {
 }
 
 /** Looks at the database directly, as its owner. */
-async function sql(text: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
-	const client = new Client({ connectionString: env.TEST_OWNER_DATABASE_URL });
-	// Closing the socket can emit an "error" event. A query that really fails still rejects.
-	client.on("error", () => {});
-	await client.connect();
-	try {
-		return (await client.query(text, params)).rows;
-	} finally {
-		await client.end();
-	}
-}
+const sql = (text: string, params: unknown[] = []): Promise<Record<string, unknown>[]> => asOwner(async (client) => (await client.query(text, params)).rows);
 const orderCount = async (who: Connection) => (await sql("SELECT count(*)::int AS n FROM public.orders WHERE org_id = $1", [who.orgId]))[0]?.n as number;
 
 describe("create_order saves one complete order", () => {

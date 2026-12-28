@@ -4,8 +4,9 @@ import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
+import { DIMENSIONS, TEST_MODEL, toVector } from "../src/search/embeddings.ts";
 import { type EmbeddedPolicy, replacePolicy } from "../src/search/policy-documents.ts";
-import { addPolicy, forShared, madeUpEmbedding } from "./companies.ts";
+import { addPolicy, asOwner, forShared } from "./companies.ts";
 
 // These run against this test run's own Neon branch (test/global-setup.ts),
 // already migrated, so they exercise real Postgres, not a mock.
@@ -15,17 +16,6 @@ const SLOW = { timeout: 30_000 };
 // The same SQL files the runner applies, bundled into the test.
 const FILES = import.meta.glob<string>("../db/migrations/*.sql", { query: "?raw", import: "default", eager: true });
 const MIGRATIONS: Migration[] = Object.entries(FILES).map(([path, sql]) => ({ name: path.split("/").at(-1) ?? path, sql }));
-
-async function asOwner<T>(run: (client: Client) => Promise<T>): Promise<T> {
-	const client = new Client({ connectionString: env.TEST_OWNER_DATABASE_URL });
-	client.on("error", (error) => console.error("Neon connection error", error.message));
-	await client.connect();
-	try {
-		return await run(client);
-	} finally {
-		await client.end();
-	}
-}
 
 /** The company the current transaction is set to; null or "" means none. */
 const COMPANY = "SELECT current_setting('app.tenant_id', true) AS company";
@@ -314,6 +304,15 @@ describe("policies and product descriptions (0012)", () => {
 	const passage = "INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES";
 	/** The same number 1,024 times, made in SQL. */
 	const filled = (n: number) => `array_fill(${n}::real, ARRAY[1024])::vector`;
+	/** An embedding that is 0 everywhere, except at the given positions. */
+	const pointing = (numbers: Record<number, number>) => Array.from({ length: DIMENSIONS }, (_, i) => numbers[i] ?? 0);
+	/** Version n of a policy has n rules, each naming its version. Rule 1 points along the first number, rule 2 along the second, and so on. */
+	const version = (n: number): EmbeddedPolicy => ({
+		documentId: "discounts",
+		title: `Version ${n}`,
+		model: TEST_MODEL,
+		passages: Array.from({ length: n }, (_, i) => ({ line: i + 1, content: `${i + 1}. Version ${n}.`, embedding: pointing({ [i]: 1 }) })),
+	});
 
 	it("describe every sample product in one sentence, with no embedding yet", SLOW, async () => {
 		const products = await forShared({ orgId: "demo" }, (db) =>
@@ -333,11 +332,11 @@ describe("policies and product descriptions (0012)", () => {
 		await forShared(
 			{ orgId: "org-policies" },
 			async (db) => {
-				await addPolicy({ query: async (sql, values) => ({ rows: await db.catalogQuery(sql, values) }) }, db.orgId, "discounts", ["1. First.", "2. Second.", "3. Third."]);
+				await replacePolicy(db, version(3), null);
 				// Points mostly the same way as rule 2, a little like rule 1, and not at all like rule 3.
 				const nearest = await db.companyQuery<{ line: number; similarity: number }>(
 					"SELECT line, 1 - (embedding <=> $2) AS similarity FROM public.policy_passages WHERE org_id = $1 ORDER BY embedding <=> $2 LIMIT 3",
-					[madeUpEmbedding({ 0: 0.6, 1: 0.8 })],
+					[toVector(pointing({ 0: 0.6, 1: 0.8 }))],
 				);
 				expect(nearest.map((p) => p.line)).toEqual([2, 1, 3]);
 				for (const [i, similarity] of [0.8, 0.6, 0].entries()) expect(nearest[i]?.similarity).toBeCloseTo(similarity, 5);
@@ -351,13 +350,6 @@ describe("policies and product descriptions (0012)", () => {
 
 	it("let the Worker replace a document whole, also when five people do it at once", SLOW, async () => {
 		const org = { orgId: "org-replace" };
-		/** Version n has n rules, each naming its version. */
-		const version = (n: number): EmbeddedPolicy => ({
-			documentId: "discounts",
-			title: `Version ${n}`,
-			model: "made-up",
-			passages: Array.from({ length: n }, (_, i) => ({ line: i + 1, content: `${i + 1}. Version ${n}.`, embedding: Array.from({ length: 1024 }, (_, j) => (j === i ? 1 : 0)) })),
-		});
 		const saved = () =>
 			forShared(org, (db) =>
 				db.companyQuery<{ title: string; updated_by: string; contents: string[] }>(

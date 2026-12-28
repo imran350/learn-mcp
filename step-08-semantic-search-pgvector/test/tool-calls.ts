@@ -22,6 +22,10 @@ export const READS: Call[] = [
 	// Letters that customers and products of every company have in their names.
 	{ tool: "list_orders", args: { limit: 50, customer: "o", product: "s" } },
 	{ tool: "answer_business_question", args: { question: "quiet_customers", from: "2026-03-01", to: "2026-04-30" } },
+	// The first two find something in a company made by addMarkedCompany(), the last one in the sample data.
+	{ tool: "search_sales_policy", args: { question: "What do new customers get off?" } },
+	{ tool: "find_products", args: { need: "a drill for a job" } },
+	{ tool: "find_products", args: { need: "boxes for packing orders" } },
 ];
 
 /** One input each tool accepts, so that a refusal can only be about what a test adds to it. */
@@ -30,6 +34,7 @@ export const VALID: Record<ToolName, Record<string, unknown>> = {
 	compare_designs: { question: "revenue_by_city" },
 	create_order: { customer: "Nobody Trading", items: [{ product: "Nothing", quantity: 1 }], requestId: "tenant-context-1" },
 	describe_schema: {},
+	find_products: { need: "a drill for a job" },
 	get_company_settings: {},
 	get_sales_summary: { groupBy: "month" },
 	invite_member: { email: "invited@example.test" },
@@ -37,6 +42,7 @@ export const VALID: Record<ToolName, Record<string, unknown>> = {
 	list_my_companies: {},
 	list_orders: {},
 	remove_member: { email: "nobody-here@example.test" },
+	search_sales_policy: { question: "What do new customers get off?" },
 	update_company_settings: { currency: "PKR" },
 	who_am_i: {},
 };

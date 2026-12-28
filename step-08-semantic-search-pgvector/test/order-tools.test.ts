@@ -1,10 +1,9 @@
-import { env } from "cloudflare:workers";
-import { Client } from "pg";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
 import { type Cursor, decodeCursor, encodeCursor } from "../src/db/orders.ts";
-import { B, threeCompanies } from "./companies.ts";
+import { asOwner, B, threeCompanies } from "./companies.ts";
 import { callTool, connect, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
+import { undoBeforeNextTest } from "./on-its-own.ts";
 
 // list_orders and get_sales_summary, called over MCP with real tokens, as the
 // three companies in companies.ts.
@@ -61,27 +60,23 @@ describe("list_orders", () => {
 	});
 
 	it("doesn't skip or repeat orders from the same day, or when a new one arrives mid-way", SLOW, async () => {
-		const client = new Client({ connectionString: env.TEST_OWNER_DATABASE_URL });
-		client.on("error", (error) => console.error("Neon connection error", error.message));
-		await client.connect();
-		const add = (no: string) =>
-			client.query(
-				`INSERT INTO public.orders (org_id, customer_id, order_no, order_date)
-				 SELECT org_id, customer_id, $2, '2030-01-01' FROM public.customers WHERE org_id = $1 AND email = 'shop@b.example'`,
-				[b.orgId, no],
+		const add = (...numbers: string[]) =>
+			asOwner((client) =>
+				client.query(
+					`INSERT INTO public.orders (org_id, customer_id, order_no, order_date)
+					 SELECT org_id, customer_id, unnest($2::text[]), '2030-01-01' FROM public.customers WHERE org_id = $1 AND email = 'shop@b.example'`,
+					[b.orgId, numbers],
+				),
 			);
-		try {
-			for (const no of ["T-1", "T-2", "T-3"]) await add(no);
-			const first = await list(b, { limit: 2, from: "2030-01-01" });
-			expect(first.orders.map((o) => o.orderNo)).toEqual(["T-3", "T-2"]);
-			await add("T-4"); // Belongs before the first page, so page two must not move.
-			const second = await list(b, { limit: 2, cursor: first.nextCursor });
-			expect(second.orders).toEqual([{ ...FIRST, orderNo: "T-1", orderDate: "2030-01-01", lines: 0, total: 0 }]);
-			expect(second.nextCursor).toBeNull();
-		} finally {
-			await client.query("DELETE FROM public.orders WHERE org_id = $1 AND order_no LIKE 'T-%'", [b.orgId]);
-			await client.end();
-		}
+		// Later tests count and add up company B's orders.
+		undoBeforeNextTest(() => asOwner((client) => client.query("DELETE FROM public.orders WHERE org_id = $1 AND order_no LIKE 'T-%'", [b.orgId])));
+		await add("T-1", "T-2", "T-3");
+		const first = await list(b, { limit: 2, from: "2030-01-01" });
+		expect(first.orders.map((o) => o.orderNo)).toEqual(["T-3", "T-2"]);
+		await add("T-4"); // Belongs before the first page, so page two must not move.
+		const second = await list(b, { limit: 2, cursor: first.nextCursor });
+		expect(second.orders).toEqual([{ ...FIRST, orderNo: "T-1", orderDate: "2030-01-01", lines: 0, total: 0 }]);
+		expect(second.nextCursor).toBeNull();
 	});
 
 	it("filters by period, customer and product, alone and together", SLOW, async () => {

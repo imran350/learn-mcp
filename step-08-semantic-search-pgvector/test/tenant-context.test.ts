@@ -7,6 +7,7 @@ import { tenantEnvelope, tenantEnvelopeSchema, tenantKey, tenantName, tenantObje
 import { threeCompanies } from "./companies.ts";
 import { BASE, callingDirectly, callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims } from "./helpers.ts";
 import { logOf } from "./logs.ts";
+import { partOfTest } from "./on-its-own.ts";
 import { each, VALID } from "./tool-calls.ts";
 
 // One tenant context per request: the names built from it, the ways people try
@@ -174,7 +175,7 @@ describe("the log line for a tool call", () => {
 				},
 			]);
 			// Nothing that was asked or answered: no names, no email, no token.
-			for (const secret of ["B-only", "Nobody Trading", "invited@", "nobody-here@", "PKR", b.email, b.token]) expect(raw, tool).not.toContain(secret);
+			for (const secret of ["B-only", "Nobody Trading", "invited@", "nobody-here@", "PKR", "What do new customers", "a drill for", b.email, b.token]) expect(raw, tool).not.toContain(secret);
 			if (tool === "list_orders") expect(reply).toContain("B-only");
 		}
 	});
@@ -236,7 +237,7 @@ describe("the log line for a tool call", () => {
 
 	it("is written once for an older client too, whose reply is streamed", SLOW, async () => {
 		const older = (name: string, args: Record<string, unknown>) =>
-			exports.default.fetch(`${BASE}/mcp`, {
+			partOfTest(() => exports.default.fetch(`${BASE}/mcp`, {
 				method: "POST",
 				headers: {
 					Host: "localhost:5173",
@@ -246,7 +247,7 @@ describe("the log line for a tool call", () => {
 					"MCP-Protocol-Version": "2025-06-18",
 				},
 				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-			});
+			}));
 		const { lines } = await logOf(async () => {
 			const good = await older("who_am_i", {});
 			expect(good.headers.get("Content-Type")).toContain("text/event-stream");

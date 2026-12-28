@@ -19,6 +19,7 @@ export const TOOL_NAMES = [
 	"compare_designs",
 	"create_order",
 	"describe_schema",
+	"find_products",
 	"get_company_settings",
 	"get_sales_summary",
 	"invite_member",
@@ -26,6 +27,7 @@ export const TOOL_NAMES = [
 	"list_my_companies",
 	"list_orders",
 	"remove_member",
+	"search_sales_policy",
 	"update_company_settings",
 	"who_am_i",
 ] as const;

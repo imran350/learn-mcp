@@ -59,11 +59,12 @@ export interface Company {
 	secrets: string[];
 }
 
-async function company(name: string, tier: Tier): Promise<Company> {
+/** The two companies share no word in their markers: to a search by meaning, "small-own" and "retailer-own" would look alike. */
+async function company(name: string, tier: Tier, own: string, copy: string): Promise<Company> {
 	const admin = await connectNewUser();
 	await authDb('UPDATE "organization" SET "name" = ? WHERE "id" = ?', `${name}-company`, admin.orgId).run();
 	await authDb('UPDATE "user" SET "name" = ? WHERE "id" = ?', `${name}-admin`, admin.userId).run();
-	return { tier, admin, own: `${name}-own`, copy: `${name}-copy`, secrets: [`${name}-`, admin.orgId, admin.userId, admin.email] };
+	return { tier, admin, own: `${name}-${own}`, copy: `${name}-${copy}`, secrets: [`${name}-`, admin.orgId, admin.userId, admin.email] };
 }
 
 /** One company's data in one database. `orderedBy` is who made its first order. */
@@ -76,8 +77,8 @@ async function addData(client: Client, { admin: { orgId }, secrets }: Company, m
 }
 
 export async function twoCompanies(): Promise<Record<Tier, Company>> {
-	const small = await company("small", "shared");
-	const retailer = await company("retailer", "enterprise");
+	const small = await company("small", "shared", "own", "copy");
+	const retailer = await company("retailer", "enterprise", "real", "spare");
 	await asOwnerOf("shared", async (client) => {
 		await client.query("INSERT INTO public.tenants (org_id, tier, binding) VALUES ($1, 'enterprise', 'HYPERDRIVE_ENTERPRISE')", [retailer.admin.orgId]);
 		await addData(client, small, small.own, 1_234_567.25, small.admin.userId);

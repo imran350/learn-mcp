@@ -6,6 +6,7 @@ import { toolContext } from "./tools/context.ts";
 import { registerCreateOrder } from "./tools/create-order.ts";
 import { registerDescribeSchema } from "./tools/describe-schema.ts";
 import { toolRunner } from "./tools/errors.ts";
+import { registerFindProducts } from "./tools/find-products.ts";
 import { registerGetCompanySettings } from "./tools/get-company-settings.ts";
 import { registerGetSalesSummary } from "./tools/get-sales-summary.ts";
 import { registerInviteMember } from "./tools/invite-member.ts";
@@ -13,6 +14,7 @@ import { registerListCompanyMembers } from "./tools/list-company-members.ts";
 import { registerListMyCompanies } from "./tools/list-my-companies.ts";
 import { registerListOrders } from "./tools/list-orders.ts";
 import { registerRemoveMember } from "./tools/remove-member.ts";
+import { registerSearchSalesPolicy } from "./tools/search-sales-policy.ts";
 import { registerUpdateCompanySettings } from "./tools/update-company-settings.ts";
 import { registerWhoAmI } from "./tools/who-am-i.ts";
 
@@ -38,7 +40,7 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	const run = toolRunner(ctx, ran);
 	const server = new McpServer({
 		name: "learn-mcp-step-08",
-		version: "0.7.0",
+		version: "0.8.0",
 	});
 
 	// Identity from the verified token and D1, never from the model.
@@ -60,6 +62,10 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	registerAnswerBusinessQuestion(server, ctx, run);
 	registerCompareDesigns(server, ctx, run);
 	registerCreateOrder(server, ctx, run);
+
+	// Search by meaning, in the same database and under the same policies.
+	registerSearchSalesPolicy(server, ctx, run);
+	registerFindProducts(server, ctx, run);
 
 	return server;
 }

@@ -6,6 +6,7 @@ import { countRows, seedCompany } from "../db/seed.ts";
 import { toolRunner } from "../src/tools/errors.ts";
 import { addPolicy, asOwner, forShared, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, type Connection } from "./helpers.ts";
+import { partOfTest } from "./on-its-own.ts";
 import { allReads, each, TOOL_NAMES } from "./tool-calls.ts";
 
 // THE DATA MATRIX (book lesson 19.12): every table and every tool, as every
@@ -163,22 +164,24 @@ describe("data matrix: every table", () => {
 	});
 
 	it("keeps 200 alternating transactions on one connection apart", SLOW, async () => {
-		const client = new Client({ connectionString: env.HYPERDRIVE.connectionString });
-		client.on("error", () => {});
-		await client.connect();
-		try {
-			const turn = (orgId: string) => `BEGIN; SELECT set_config('app.tenant_id', '${orgId}', true);
-				SELECT string_agg(DISTINCT org_id, ',') AS seen FROM public.orders; COMMIT;
-				SELECT count(*)::int AS between FROM public.orders;`;
-			// Ten pairs per message, so this takes 10 round trips, not 1,000.
-			for (let i = 0; i < 10; i++) {
-				const results = (await client.query((turn(a.orgId) + turn(b.orgId)).repeat(10))) as unknown as { rows: Record<string, unknown>[] }[];
-				const rows = results.flatMap((r) => r.rows).filter((r) => "seen" in r || "between" in r);
-				expect(rows).toEqual(Array.from({ length: 10 }, () => [{ seen: a.orgId }, { between: 0 }, { seen: b.orgId }, { between: 0 }]).flat());
+		await partOfTest(async () => {
+			const client = new Client({ connectionString: env.HYPERDRIVE.connectionString });
+			client.on("error", () => {});
+			await client.connect();
+			try {
+				const turn = (orgId: string) => `BEGIN; SELECT set_config('app.tenant_id', '${orgId}', true);
+					SELECT string_agg(DISTINCT org_id, ',') AS seen FROM public.orders; COMMIT;
+					SELECT count(*)::int AS between FROM public.orders;`;
+				// Ten pairs per message, so this takes 10 round trips, not 1,000.
+				for (let i = 0; i < 10; i++) {
+					const results = (await client.query((turn(a.orgId) + turn(b.orgId)).repeat(10))) as unknown as { rows: Record<string, unknown>[] }[];
+					const rows = results.flatMap((r) => r.rows).filter((r) => "seen" in r || "between" in r);
+					expect(rows).toEqual(Array.from({ length: 10 }, () => [{ seen: a.orgId }, { between: 0 }, { seen: b.orgId }, { between: 0 }]).flat());
+				}
+			} finally {
+				await client.end();
 			}
-		} finally {
-			await client.end();
-		}
+		});
 	});
 
 	it("lets the seed run under the policies, touching only the new company", SLOW, async () => {
@@ -259,6 +262,8 @@ describe("data matrix: every tool", () => {
 				check("matchingTotal", got.matchingTotal, own.revenue);
 			}
 			if (tool === "get_company_settings") check("currency", got.currency, who === "a" ? "EUR" : null);
+			if (tool === "search_sales_policy") check("rules found", (got.passages as unknown[]).length > 0, who !== "c");
+			if (tool === "find_products") check("products found", (got.products as unknown[]).length > 0, who === (args.need === "a drill for a job" ? "b" : "a"));
 			if (tool === "list_my_companies") check("companies found", (got.companies as unknown[]).length, 1);
 			if (tool === "describe_schema") {
 				for (const t of got.tables as { name: string; rowCount: number }[]) check(`${t.name}.rowCount`, t.rowCount, truth.get(`public.${t.name}`)?.get(orgId) ?? 0);

@@ -1,0 +1,129 @@
+import type { ForCaller } from "../db/client.ts";
+import { type Embedder, EmbeddingError, TEST_MODEL, toVector, WORKERS_AI_MODEL } from "./embeddings.ts";
+
+/**
+ * SEARCH BY MEANING in one company's own policies and products.
+ *
+ * "Nearest" always finds something: ask about parking and the nearest rule may
+ * be the one about delivery. So whatever is not similar enough is left out, and
+ * when nothing is left the search abstains instead of offering a poor match.
+ *
+ * Three outcomes, never mixed up:
+ * - something similar enough was found;
+ * - nothing was: the policies or products really don't have it;
+ * - the search itself failed: an error, because "not covered" would be a lie.
+ */
+
+const MOST_PASSAGES = 3;
+const MOST_PRODUCTS = 5;
+
+/**
+ * The least similarity that counts as an answer, from 0 (unrelated) to 1 (the
+ * same). Each model has its own scale, so each has its own numbers. bge-m3's
+ * come from real questions on the sample data (28 December 2026): rules that
+ * answered one scored 0.58 or more, and questions no rule answers 0.54 or less.
+ * Products that fitted a need scored 0.61 or more, and the others 0.58 or less,
+ * except pens for "coffee for the office" (0.62). So a person or the model
+ * still has to read what was found.
+ */
+const LEAST_SIMILARITY: Record<string, { passage: number; product: number } | undefined> = {
+	[WORKERS_AI_MODEL]: { passage: 0.55, product: 0.6 },
+	[TEST_MODEL]: { passage: 0.3, product: 0.3 },
+};
+
+export interface Passage extends Record<string, unknown> {
+	/** The document's ID, such as "discounts", and the line the rule is on: together, the citation. */
+	document: string;
+	title: string;
+	line: number;
+	text: string;
+	similarity: number;
+}
+
+export interface PolicySearch {
+	/** At most three, nearest first. Empty means that nothing was similar enough. */
+	passages: Passage[];
+	/** False when the company hasn't saved any policies, which is another reason to find nothing. */
+	anyPolicies: boolean;
+}
+
+export interface FoundProduct extends Record<string, unknown> {
+	name: string;
+	category: string;
+	description: string;
+	listPrice: number;
+	similarity: number;
+}
+
+export interface ProductSearch {
+	/** At most five, nearest first. */
+	products: FoundProduct[];
+	/** How many products have an embedded description, and how many don't, so no search can find them. */
+	searched: number;
+	notSearched: number;
+}
+
+const POLICY_MODELS_SQL = "SELECT DISTINCT embedding_model AS model FROM public.policy_passages WHERE org_id = $1";
+
+// $1 the company, $2 the question's embedding, $3 its model. <=> is the cosine
+// distance: 0 for the same direction. Sorted by nothing else, so that a vector
+// index could be used later.
+const PASSAGES_SQL = `
+	SELECT p.document_id AS document, d.title, p.line, p.content AS text, 1 - (p.embedding <=> $2::vector) AS similarity
+	  FROM public.policy_passages p
+	  JOIN public.policy_documents d ON d.org_id = p.org_id AND d.document_id = p.document_id
+	 WHERE p.org_id = $1 AND p.embedding_model = $3
+	 ORDER BY p.embedding <=> $2::vector
+	 LIMIT ${MOST_PASSAGES}`;
+
+// Products with no embedding are counted under a null model.
+const PRODUCT_MODELS_SQL = "SELECT description_embedding_model AS model, count(*)::int AS products FROM public.products WHERE org_id = $1 GROUP BY 1";
+
+const PRODUCTS_SQL = `
+	SELECT p.name, c.name AS category, p.description, p.list_price::float8 AS "listPrice", 1 - (p.description_embedding <=> $2::vector) AS similarity
+	  FROM public.products p
+	  JOIN public.categories c ON c.org_id = p.org_id AND c.category_id = p.category_id
+	 WHERE p.org_id = $1 AND p.description_embedding_model = $3
+	 ORDER BY p.description_embedding <=> $2::vector
+	 LIMIT ${MOST_PRODUCTS}`;
+
+/** The company's own rules nearest to the question. `forTenant` decides whose: the question can't. */
+export async function searchPolicies(forTenant: ForCaller, embedder: Embedder, question: string): Promise<PolicySearch> {
+	const { vector, least } = await embedQuestion(embedder, question);
+	return forTenant(async (db) => {
+		const models = await db.companyQuery<{ model: string }>(POLICY_MODELS_SQL);
+		sameModelOnly(embedder, models);
+		const nearest = await db.companyQuery<Passage>(PASSAGES_SQL, [vector, embedder.model]);
+		return { passages: similarEnough(nearest, least.passage), anyPolicies: models.length > 0 };
+	});
+}
+
+/** The company's own products whose description is nearest to what is needed. */
+export async function searchProducts(forTenant: ForCaller, embedder: Embedder, need: string): Promise<ProductSearch> {
+	const { vector, least } = await embedQuestion(embedder, need);
+	return forTenant(async (db) => {
+		const counts = await db.companyQuery<{ model: string | null; products: number }>(PRODUCT_MODELS_SQL);
+		sameModelOnly(embedder, counts);
+		const nearest = await db.companyQuery<FoundProduct>(PRODUCTS_SQL, [vector, embedder.model]);
+		const count = (model: string | null) => counts.find((c) => c.model === model)?.products ?? 0;
+		return { products: similarEnough(nearest, least.product), searched: count(embedder.model), notSearched: count(null) };
+	});
+}
+
+/** Done before the transaction opens: waiting for the model inside it would hold a connection that other calls need. */
+async function embedQuestion(embedder: Embedder, text: string) {
+	const least = LEAST_SIMILARITY[embedder.model];
+	if (!least) throw new EmbeddingError(`Nobody has measured which similarity counts as an answer for ${embedder.model}.`);
+	const [embedding] = await embedder.embed([text]);
+	if (!embedding) throw new EmbeddingError(`${embedder.model} gave no embedding.`);
+	return { vector: toVector(embedding), least };
+}
+
+/** Texts embedded by another model can't be compared with this question. Leaving them out would look like "not covered". */
+function sameModelOnly(embedder: Embedder, found: { model: string | null }[]): void {
+	const other = found.find(({ model }) => model !== null && model !== embedder.model);
+	if (other) throw new EmbeddingError(`Some texts were embedded with ${other.model}, but questions use ${embedder.model}. Embed them again.`);
+}
+
+const similarEnough = <T extends { similarity: number }>(nearest: T[], least: number): T[] =>
+	nearest.filter(({ similarity }) => similarity >= least).map((found) => ({ ...found, similarity: Math.round(found.similarity * 1000) / 1000 }));

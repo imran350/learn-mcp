@@ -12,6 +12,9 @@ import type { SqlClient } from "./migrate.ts";
  * IDs are not copied: Postgres gives the new rows their own, and each link is
  * rebuilt through a natural key (email, name, order number). The caller runs
  * this inside a transaction, so a company gets all of the data or none.
+ *
+ * Product descriptions are copied, but not their embeddings. Policies aren't
+ * copied at all: they are each company's own.
  */
 
 // The same shape as src/tenant/names.ts and the CHECK on customers.org_id.
@@ -32,7 +35,7 @@ const READ: Record<string, string> = {
 	seed_sheet: `SELECT ${SHEET_COLUMNS} FROM staging.flat_sales WHERE org_id = ${MINE}`,
 	seed_customers: `SELECT name, email, city FROM public.customers WHERE org_id = ${MINE}`,
 	seed_categories: `SELECT name FROM public.categories WHERE org_id = ${MINE}`,
-	seed_products: `SELECT p.name, g.name AS category, p.list_price
+	seed_products: `SELECT p.name, g.name AS category, p.list_price, p.description
 	                  FROM public.products p JOIN public.categories g ON g.org_id = p.org_id AND g.category_id = p.category_id
 	                 WHERE p.org_id = ${MINE}`,
 	seed_orders: `SELECT o.order_no, o.order_date, c.email
@@ -50,8 +53,8 @@ const WRITE: string[] = [
 	`INSERT INTO staging.flat_sales (org_id, ${SHEET_COLUMNS}) SELECT $1, ${SHEET_COLUMNS} FROM pg_temp.seed_sheet`,
 	"INSERT INTO public.customers (org_id, name, email, city) SELECT $1, name, email, city FROM pg_temp.seed_customers ORDER BY name",
 	"INSERT INTO public.categories (org_id, name) SELECT $1, name FROM pg_temp.seed_categories ORDER BY name",
-	`INSERT INTO public.products (org_id, category_id, name, list_price)
-	 SELECT $1, g.category_id, s.name, s.list_price
+	`INSERT INTO public.products (org_id, category_id, name, list_price, description)
+	 SELECT $1, g.category_id, s.name, s.list_price, s.description
 	   FROM pg_temp.seed_products s JOIN public.categories g ON g.org_id = $1 AND g.name = s.category ORDER BY s.name`,
 	`INSERT INTO public.orders (org_id, customer_id, order_no, order_date)
 	 SELECT $1, c.customer_id, s.order_no, s.order_date

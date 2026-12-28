@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
+import type { SqlClient } from "../db/migrate.ts";
 import { seedCompany } from "../db/seed.ts";
 import { forTenant, type TenantDb, type TenantOptions } from "../src/db/client.ts";
 import { type Connection, connectNewUser } from "./helpers.ts";
@@ -10,15 +11,35 @@ import { type Connection, connectNewUser } from "./helpers.ts";
 //   C has nothing.
 export const B = "B-only";
 
+/** The ID of the policy document that only the company with this marker has. */
+export const returnsOf = (marker: string): string => `${marker.toLowerCase()}-returns`;
+
 /** Runs queries as a shared-tier company. forTenant() has no default route, so tests must name one too. */
 export const forShared = <T>(ctx: { orgId: string }, run: (db: TenantDb) => Promise<T>, options?: TenantOptions): Promise<T> =>
 	forTenant({ orgId: ctx.orgId, tier: "shared", binding: null }, run, options);
 
-/** Company B's data, every name marked: two orders, one of them squeezed into one row of the sheet. */
+/** An embedding made by hand, as Postgres reads one: 1,024 numbers, all 0 except the ones given by position. */
+export const madeUpEmbedding = (numbers: Record<number, number>): string => `[${Array.from({ length: 1024 }, (_, i) => numbers[i] ?? 0).join(",")}]`;
+
+/** A policy document with one rule per line. Rule 1's embedding points along the first number, rule 2's along the second, and so on. */
+export async function addPolicy(client: SqlClient, orgId: string, documentId: string, rules: string[]): Promise<void> {
+	await client.query("INSERT INTO public.policy_documents (org_id, document_id, title) VALUES ($1, $2, $2)", [orgId, documentId]);
+	for (const [i, rule] of rules.entries()) {
+		await client.query("INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5, 'made-up')", [
+			orgId, documentId, i + 1, rule, madeUpEmbedding({ [i]: 1 }),
+		]);
+	}
+}
+
+/**
+ * Company B's data, every name marked: two orders, one of them squeezed into one
+ * row of the sheet, and two policies. Every company has the ID "discounts", as
+ * they would in real life; only this company has the other one.
+ */
 export async function addMarkedCompany(client: Client, orgId: string, B: string): Promise<void> {
 	const id = async (sql: string, params: unknown[]) => (await client.query(sql, [orgId, ...params])).rows[0]?.id as string;
 	const customer = "INSERT INTO public.customers (org_id, name, email, city) VALUES ($1, $2, $3, $4) RETURNING customer_id AS id";
-	const product = "INSERT INTO public.products (org_id, category_id, name, list_price) VALUES ($1, $2, $3, $4) RETURNING product_id AS id";
+	const product = "INSERT INTO public.products (org_id, category_id, name, list_price, description) VALUES ($1, $2, $3, $4, $3 || ' is for a job.') RETURNING product_id AS id";
 	const order = "INSERT INTO public.orders (org_id, customer_id, order_no, order_date) VALUES ($1, $2, $3, $4) RETURNING order_id AS id";
 	const line = "INSERT INTO public.order_items (org_id, order_id, line_no, product_id, quantity, unit_price) VALUES ($1, $2, $3, $4, $5, $6)";
 
@@ -38,6 +59,9 @@ export async function addMarkedCompany(client: Client, orgId: string, B: string)
 	               product_name, product_category, quantity, unit_price) VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11)`;
 	await id(sheet, [1, `${B}-1`, "2026-03-10", `${B} Shop`, "shop@b.example", `${B} Quetta`, `${B} Drill; ${B} Saw`, `${B} Tools; ${B} Tools`, "2; 1", "900.00; 500.00"]);
 	await id(sheet, [2, `${B}-2`, "2026-04-15", `${B} Mart`, "mart@b.example", `${B} Sialkot`, `${B} Drill`, `${B} Tools`, "1", "1000.00"]);
+
+	await addPolicy(client, orgId, "discounts", [`1. ${B} gives new customers 5% off.`, `2. ${B} never adds two discounts together.`]);
+	await addPolicy(client, orgId, returnsOf(B), [`1. ${B} takes unopened goods back for 14 days.`]);
 }
 
 /**

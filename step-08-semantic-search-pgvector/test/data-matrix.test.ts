@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEMO_ORG, setCompany } from "../db/company.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
 import { toolRunner } from "../src/tools/errors.ts";
-import { asOwner, forShared, threeCompanies } from "./companies.ts";
+import { addPolicy, asOwner, forShared, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, type Connection } from "./helpers.ts";
 import { allReads, each, TOOL_NAMES } from "./tool-calls.ts";
 
@@ -49,6 +49,7 @@ beforeAll(async () => {
 		// migrations give this one none: no row means the shared tier.
 		await client.query("INSERT INTO public.tenants (org_id, tier) VALUES ($1, 'shared'), ($2, 'shared') ON CONFLICT DO NOTHING", [DEMO_ORG, a.orgId]);
 		await client.query("INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'PKR'), ($2, 'EUR')", [DEMO_ORG, a.orgId]);
+		for (const orgId of [DEMO_ORG, a.orgId]) await addPolicy(client, orgId, "discounts", ["1. New customers get 15% off."]);
 		truth = new Map();
 		for (const table of tables) {
 			const { rows } = await client.query(`SELECT org_id, count(*)::int AS n FROM ${table} GROUP BY 1`);
@@ -86,7 +87,7 @@ async function attempt(client: Client, sql: string, params: unknown[]): Promise<
 
 describe("data matrix: every table", () => {
 	it("knows them all: only the migration list has no company", SLOW, async () => {
-		expect(tables).toHaveLength(12);
+		expect(tables).toHaveLength(14);
 		const { rows } = await asOwner((client) =>
 			client.query(
 				`SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
@@ -145,7 +146,7 @@ describe("data matrix: every table", () => {
 	});
 
 	it("holds for the Worker's own role too", SLOW, async () => {
-		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "public.company_settings", "staging.flat_sales"];
+		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "public.company_settings", "public.policy_documents", "public.policy_passages", "staging.flat_sales"];
 		await each([a, b, c], ({ orgId }) =>
 			forShared({ orgId }, async (db) => {
 				for (const table of readable) {
@@ -201,8 +202,9 @@ describe("data matrix: every tool", () => {
 				`SELECT DISTINCT org_id, word FROM (
 				   SELECT org_id, unnest(ARRAY[name, email, city]) AS word FROM public.customers
 				   UNION ALL SELECT org_id, name FROM public.categories
-				   UNION ALL SELECT org_id, name FROM public.products
-				   UNION ALL SELECT org_id, order_no FROM public.orders) AS words`,
+				   UNION ALL SELECT org_id, unnest(ARRAY[name, description]) FROM public.products
+				   UNION ALL SELECT org_id, content FROM public.policy_passages
+				   UNION ALL SELECT org_id, order_no FROM public.orders) AS words WHERE word IS NOT NULL`,
 			),
 		);
 		const people = { a, b, c };

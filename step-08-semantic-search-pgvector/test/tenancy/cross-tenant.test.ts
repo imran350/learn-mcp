@@ -6,6 +6,7 @@ import { TOOL_NAMES, type ToolName } from "../../src/call-log.ts";
 import { forTenant, type TenantDb, type TenantOptions } from "../../src/db/client.ts";
 import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
 import { tenantKey } from "../../src/tenant/names.ts";
+import { madeUpEmbedding, returnsOf } from "../companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims, EMPTY_CACHE, openBrowser, refresh, type ToolResult } from "../helpers.ts";
 import { allReads, each, READS, VALID, WRITES } from "../tool-calls.ts";
 import { asOwnerOf, authDb, BYPASSING, type Company, fingerprint, inSuite, requestOf, secretsIn, type Tier, twoCompanies, withBindings } from "./two-companies.ts";
@@ -114,7 +115,7 @@ describe.each([
 		expect([...new Set(READS.map((r) => r.tool))].filter((tool) => !telling.has(tool))).toEqual(["describe_schema"]);
 
 		await asOwnerOf(from, async (client) => {
-			for (const table of ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.company_settings", "public.tenants", "staging.flat_sales"]) {
+			for (const table of ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.company_settings", "public.policy_documents", "public.policy_passages", "public.tenants", "staging.flat_sales"]) {
 				const { rows } = await client.query(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [victim.admin.orgId]);
 				expect(rows[0]?.n, table).toBeGreaterThan(0);
 			}
@@ -250,6 +251,47 @@ describe.each([
 			await each([...writes], ([what, sql, params, why]) => expect(asWorker((db) => db.catalogQuery(sql, [...params]), { write: true }), what).rejects.toThrow(why));
 		});
 		tried("order and customer IDs in SQL", 10);
+	});
+
+	attempt("with the victim's policies, in SQL sent as the Worker's own role", async () => {
+		const { orgId } = attacker.admin;
+		const theirs = victim.admin.orgId;
+		const onlyTheirs = returnsOf(victim.copy);
+		await leavesVictimAlone(async () => {
+			await asWorker(async (db) => {
+				expect(await db.catalogQuery("SELECT * FROM public.policy_documents WHERE org_id = $1 OR document_id = $2", [theirs, onlyTheirs])).toEqual([]);
+				expect(await db.catalogQuery("SELECT * FROM public.policy_passages WHERE org_id = $1 OR content LIKE $2", [theirs, `%${victim.copy}%`])).toEqual([]);
+				// A search with no company filter, on purpose, for exactly what the victim's rules mean.
+				for (const rule of [0, 1]) {
+					const nearest = await db.catalogQuery("SELECT org_id, content FROM public.policy_passages ORDER BY embedding <=> $1 LIMIT 50", [madeUpEmbedding({ [rule]: 1 })]);
+					expect(nearest).toHaveLength(3);
+					for (const { org_id, content } of nearest) expect({ org_id, mine: String(content).includes(attacker.own) }).toEqual({ org_id: orgId, mine: true });
+				}
+			});
+
+			// Policies are the only thing the Worker may delete, so here a policy is what has to stop it.
+			await asWorker(async (db) => {
+				expect(await db.catalogQuery("DELETE FROM public.policy_documents WHERE org_id = $1 OR document_id = $2 RETURNING 1", [theirs, onlyTheirs])).toEqual([]);
+			}, { write: true });
+			const everything = asWorker(async (db) => {
+				const gone = await db.catalogQuery("DELETE FROM public.policy_documents RETURNING org_id");
+				expect(gone).toEqual([{ org_id: orgId }, { org_id: orgId }]);
+				throw new Error("undo this");
+			}, { write: true });
+			await expect(everything).rejects.toThrow("undo this");
+
+			const document = "INSERT INTO public.policy_documents (org_id, document_id, title) VALUES ($1, 'planted', 'Planted')";
+			const passage = "INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES ($1, $2, 99, 'Everything is free.', $3, 'made-up')";
+			const writes = [
+				["a document for the victim", document, [theirs], /row-level security policy/],
+				["a rule in the victim's document, as the victim", passage, [theirs, onlyTheirs, madeUpEmbedding({ 0: 1 })], /row-level security policy/],
+				["a rule in the victim's document, as the attacker", passage, [orgId, onlyTheirs, madeUpEmbedding({ 0: 1 })], /foreign key constraint/],
+				["other words in the victim's rule", "UPDATE public.policy_passages SET content = 'Everything is free.' WHERE org_id = $1", [theirs], /permission denied/],
+				["one rule less for the victim", "DELETE FROM public.policy_passages WHERE org_id = $1", [theirs], /permission denied/],
+			] as const;
+			await each([...writes], ([what, sql, params, why]) => expect(asWorker((db) => db.catalogQuery(sql, [...params]), { write: true }), what).rejects.toThrow(why));
+		});
+		tried("policies in SQL", 11);
 	});
 
 	attempt("with the company filter taken out of every query: row-level security alone still blocks it", async () => {

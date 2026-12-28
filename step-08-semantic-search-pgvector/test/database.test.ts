@@ -4,7 +4,7 @@ import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
-import { forShared } from "./companies.ts";
+import { addPolicy, forShared, madeUpEmbedding } from "./companies.ts";
 
 // These run against this test run's own Neon branch (test/global-setup.ts),
 // already migrated, so they exercise real Postgres, not a mock.
@@ -152,6 +152,8 @@ describe("the connector role's rights", () => {
 			{ name: "public.customers", rights: "SELECT" },
 			{ name: "public.order_items", rights: "INSERT SELECT" },
 			{ name: "public.orders", rights: "INSERT SELECT" },
+			{ name: "public.policy_documents", rights: "DELETE INSERT SELECT" },
+			{ name: "public.policy_passages", rights: "INSERT SELECT" },
 			{ name: "public.products", rights: "SELECT" },
 			{ name: "public.tenants", rights: "SELECT" },
 			{ name: "staging.flat_sales", rights: "SELECT" },
@@ -172,6 +174,11 @@ describe("the connector role's rights", () => {
 		["change its company's tier", "UPDATE public.tenants SET tier = 'shared', binding = NULL"],
 		["remove its company's tier", "DELETE FROM public.tenants"],
 		["remove its company's settings", "DELETE FROM public.company_settings"],
+		["change a rule's words", "UPDATE public.policy_passages SET content = 'Everything is free.'"],
+		["change a rule's embedding", "UPDATE public.policy_passages SET embedding = embedding"],
+		["remove one rule from a document", "DELETE FROM public.policy_passages"],
+		["rename a policy document", "UPDATE public.policy_documents SET title = 'Other'"],
+		["change what a product is for", "UPDATE public.products SET description = 'Other'"],
 	])("can't %s", SLOW, async (_what, sql) => {
 		await expect(forShared({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/permission denied|must be owner/);
 	});
@@ -302,6 +309,66 @@ describe("the normalized tables (0003 to 0005)", () => {
 	});
 });
 
+describe("policies and product descriptions (0012)", () => {
+	const passage = "INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model) VALUES";
+	/** The same number 1,024 times, made in SQL. */
+	const filled = (n: number) => `array_fill(${n}::real, ARRAY[1024])::vector`;
+
+	it("describe every sample product in one sentence, with no embedding yet", SLOW, async () => {
+		const products = await forShared({ orgId: "demo" }, (db) =>
+			db.companyQuery<{ name: string; description: string; embedded: boolean }>(
+				"SELECT name, description, description_embedding IS NOT NULL AS embedded FROM public.products WHERE org_id = $1",
+			),
+		);
+		expect(products).toHaveLength(11);
+		for (const { name, description, embedded } of products) {
+			expect(description, name).toMatch(/^[A-Z][^.]+\.$/);
+			expect(embedded, name).toBe(false);
+		}
+		expect(new Set(products.map((p) => p.description)).size).toBe(11);
+	});
+
+	it("let the Worker add a document, search it by meaning, and delete it with all its rules", SLOW, async () => {
+		await forShared(
+			{ orgId: "org-policies" },
+			async (db) => {
+				await addPolicy({ query: async (sql, values) => ({ rows: await db.catalogQuery(sql, values) }) }, db.orgId, "discounts", ["1. First.", "2. Second.", "3. Third."]);
+				// Points mostly the same way as rule 2, a little like rule 1, and not at all like rule 3.
+				const nearest = await db.companyQuery<{ line: number; similarity: number }>(
+					"SELECT line, 1 - (embedding <=> $2) AS similarity FROM public.policy_passages WHERE org_id = $1 ORDER BY embedding <=> $2 LIMIT 3",
+					[madeUpEmbedding({ 0: 0.6, 1: 0.8 })],
+				);
+				expect(nearest.map((p) => p.line)).toEqual([2, 1, 3]);
+				for (const [i, similarity] of [0.8, 0.6, 0].entries()) expect(nearest[i]?.similarity).toBeCloseTo(similarity, 5);
+
+				await db.companyQuery("DELETE FROM public.policy_documents WHERE org_id = $1 AND document_id = 'discounts'");
+				expect(await db.companyQuery("SELECT line FROM public.policy_passages WHERE org_id = $1")).toEqual([]);
+			},
+			{ write: true },
+		);
+	});
+
+	it.each([
+		["a rule in a document that doesn't exist", /foreign key/, `${passage} ('demo', 'nothing', 1, 'A', ${filled(1)}, 'm')`],
+		["a rule in another company's document", /foreign key/, `${passage} ('demo', 'only-b', 2, 'A', ${filled(1)}, 'm')`],
+		["the same line twice", /unique constraint/, `${passage} ('org-b', 'only-b', 1, 'A', ${filled(1)}, 'm')`],
+		["line zero", /check constraint/, `${passage} ('org-b', 'only-b', 0, 'A', ${filled(1)}, 'm')`],
+		["a rule with no words", /check constraint/, `${passage} ('org-b', 'only-b', 2, ' ', ${filled(1)}, 'm')`],
+		["a rule with no embedding", /not-null constraint/, `${passage} ('org-b', 'only-b', 2, 'A', NULL, 'm')`],
+		["an embedding of all zeros", /check constraint/, `${passage} ('org-b', 'only-b', 2, 'A', ${filled(0)}, 'm')`],
+		["an embedding of the wrong length", /expected 1024 dimensions, not 3/, `${passage} ('org-b', 'only-b', 2, 'A', '[1,2,3]', 'm')`],
+		["an embedding that doesn't say which model made it", /not-null constraint/, `${passage} ('org-b', 'only-b', 2, 'A', ${filled(1)}, NULL)`],
+		["a document ID that isn't a plain name", /check constraint/, "INSERT INTO public.policy_documents (org_id, document_id, title) VALUES ('org-b', 'Discount Rules', 'A')"],
+		["a product embedding without its model", /products_embedding_complete/, `UPDATE public.products SET description_embedding = ${filled(1)} WHERE org_id = 'demo'`],
+		["a product embedding without a description", /products_embedding_complete/, `UPDATE public.products SET description = NULL, description_embedding = ${filled(1)}, description_embedding_model = 'm' WHERE org_id = 'demo'`],
+	])("refuse %s", SLOW, async (_what, message, sql) => {
+		await rolledBack(async (client) => {
+			await addPolicy(client, "org-b", "only-b", ["1. One rule."]);
+			await expect(client.query(sql)).rejects.toThrow(message);
+		});
+	});
+});
+
 describe("seeding a company", () => {
 	it("copies all the demo data once, with links inside the new company", SLOW, async () => {
 		await rolledBack(async (client) => {
@@ -323,6 +390,13 @@ describe("seeding a company", () => {
 			                 JOIN public.categories g USING (org_id, category_id)
 			                WHERE i.org_id = $1 ORDER BY 1, 2`;
 			expect((await client.query(lines, ["org-b"])).rows).toEqual((await client.query(lines, ["demo"])).rows);
+
+			// The descriptions come along; no embedding or policy does.
+			const described = "SELECT name, description, description_embedding FROM public.products WHERE org_id = $1 ORDER BY name";
+			const products = (await client.query(described, ["org-b"])).rows;
+			expect(products).toEqual((await client.query(described, ["demo"])).rows);
+			for (const p of products) expect(p).toMatchObject({ description: expect.any(String), description_embedding: null });
+			expect((await client.query("SELECT 1 FROM public.policy_documents WHERE org_id = $1", ["org-b"])).rows).toEqual([]);
 		});
 	});
 

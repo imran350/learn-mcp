@@ -45,12 +45,16 @@ export async function changeRoute(
 		for (const binding of [bindingFor(from), to]) {
 			const hasRows = await inDatabase(binding, async (client) => {
 				const counts = Object.values(await countRows(client, orgId));
-				// Asked here, not in countRows(): saved settings mustn't stop db:seed.
-				const settings = await client.query("SELECT 1 FROM public.company_settings WHERE org_id = $1", [orgId]);
-				return counts.some((n) => n > 0) || settings.rows.length > 0;
+				// Asked here, not in countRows(): saved settings and policies mustn't stop db:seed.
+				const others = await client.query(
+					`SELECT 1 FROM public.company_settings WHERE org_id = $1
+					 UNION ALL SELECT 1 FROM public.policy_documents WHERE org_id = $1`,
+					[orgId],
+				);
+				return counts.some((n) => n > 0) || others.rows.length > 0;
 			});
 			if (hasRows) {
-				throw new Error(`${orgId} already has rows (sales data or settings) in the ${binding} database. Changing a tier doesn't move data, so nothing was changed.`);
+				throw new Error(`${orgId} already has rows (sales data, policies or settings) in the ${binding} database. Changing a tier doesn't move data, so nothing was changed.`);
 			}
 		}
 

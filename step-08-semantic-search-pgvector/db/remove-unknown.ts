@@ -16,6 +16,9 @@ import type { InDatabase } from "./tenant-route.ts";
  * migration adds a table that isn't here.
  */
 export const COMPANY_TABLES = [
+	// Deleting a document takes its passages along, so they come first, to be counted.
+	"public.policy_passages",
+	"public.policy_documents",
 	"public.order_items",
 	"public.orders",
 	"public.products",

@@ -12,7 +12,7 @@ import { TOOL_NAMES, type ToolName } from "../src/call-log.ts";
 import { forTenant } from "../src/db/client.ts";
 import { bindingFor, parseRoute, type TenantRoute } from "../src/tenant/route.ts";
 import { toolContext } from "../src/tools/context.ts";
-import { addMarkedCompany, asOwner, forShared } from "./companies.ts";
+import { addMarkedCompany, addPolicy, asOwner, forShared } from "./companies.ts";
 import { callingDirectly, callMcp, callTool, type Connection, connectNewUser, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
 import { logOf } from "./logs.ts";
 import { allReads, VALID } from "./tool-calls.ts";
@@ -312,12 +312,14 @@ const FILES = import.meta.glob<string>("../db/migrations/*.sql", { query: "?raw"
 const MIGRATIONS: Migration[] = Object.entries(FILES).map(([path, sql]) => ({ name: path.split("/").at(-1) ?? path, sql }));
 
 describe("every tenant database", () => {
-	it("has the same migrations, columns, policies and rights", SLOW, async () => {
+	it("has the same migrations, extensions, columns, policies and rights", SLOW, async () => {
 		const facts = (database: "shared" | "enterprise") =>
 			asOwner(async (client) => {
 				const rows = async (sql: string) => (await client.query(sql)).rows;
 				return {
 					migrations: await rows("SELECT name, checksum FROM public.schema_migrations ORDER BY 1"),
+					// An extension belongs to one database, so having it in one says nothing about the other.
+					extensions: await rows("SELECT extname, extversion FROM pg_extension ORDER BY 1"),
 					columns: await rows(
 						"SELECT table_schema, table_name, column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema IN ('public', 'staging') ORDER BY 1, 2, 3",
 					),
@@ -332,7 +334,8 @@ describe("every tenant database", () => {
 			}, database);
 		const [shared, enterprise] = await Promise.all([facts("shared"), facts("enterprise")]);
 		expect(shared.migrations).toHaveLength(MIGRATIONS.length);
-		expect(shared.policies).toHaveLength(12);
+		expect(shared.extensions.map((e) => e.extname)).toContain("vector");
+		expect(shared.policies).toHaveLength(14);
 		expect(enterprise).toEqual(shared);
 	});
 
@@ -368,7 +371,7 @@ describe("every tenant database", () => {
 		expect(result).toMatchObject({ done: [], failed: { name: "shared", reason: expect.stringContaining("9999_broken.sql") }, notStarted: ["enterprise"] });
 		for (const database of ["shared", "enterprise"] as const) {
 			const { rows } = await asOwner((client) => client.query("SELECT to_regclass('public.half_done') AS t, max(name) AS last FROM public.schema_migrations"), database);
-			expect(rows, database).toEqual([{ t: null, last: "0011_company_settings.sql" }]);
+			expect(rows, database).toEqual([{ t: null, last: "0012_policy_passages.sql" }]);
 		}
 	});
 });
@@ -416,6 +419,9 @@ describe("changing a tier, as the operator script does", () => {
 			// Saved settings count too: they would stay behind.
 			await enterprise.query("INSERT INTO public.company_settings (org_id, currency) VALUES ('org-set', 'PKR')");
 			await expect(changeRoute(inDatabase, anyCompany, "org-set", ENTERPRISE)).rejects.toThrow(/settings\) in the HYPERDRIVE_ENTERPRISE database/);
+			// And so do its policies: they are the company's own words.
+			await addPolicy(shared, "org-rules", "discounts", ["1. No discounts."]);
+			await expect(changeRoute(inDatabase, anyCompany, "org-rules", ENTERPRISE)).rejects.toThrow(/policies or settings\) in the HYPERDRIVE database/);
 			expect(await companyRoute(shared, "org-here")).toEqual(SHARED);
 			expect(await companyRoute(shared, "org-there")).toEqual(SHARED);
 		});
@@ -483,6 +489,8 @@ describe("an ID that no company has, in the operator scripts", () => {
 			// The mistake, as it was made.
 			await changeRoute(inDatabase, anyCompany, PLACEHOLDER, ENTERPRISE);
 			await loadSampleData(inDatabase, anyCompany, PLACEHOLDER);
+			// Added in step 08: the cleanup has to know about policies too.
+			await addPolicy(clients.enterprise, PLACEHOLDER, "discounts", ["1. No discounts.", "2. No exceptions."]);
 			const before = await others();
 			// It holds the binding, so the real company can't have it.
 			await clients.shared.query("SAVEPOINT taken");
@@ -492,6 +500,8 @@ describe("an ID that no company has, in the operator scripts", () => {
 			const leftovers = await findLeftovers(inDatabase, find, PLACEHOLDER);
 			const there = (table: string, rows: number) => ({ binding: "HYPERDRIVE_ENTERPRISE", table, rows });
 			expect(leftovers).toEqual([
+				there("public.policy_passages", 2),
+				there("public.policy_documents", 1),
 				there("public.order_items", 251),
 				there("public.orders", 125),
 				there("public.products", 11),
@@ -501,7 +511,7 @@ describe("an ID that no company has, in the operator scripts", () => {
 				{ binding: "HYPERDRIVE", table: "public.tenants", rows: 1 },
 			]);
 			// A different number means that something changed since the preview.
-			await expect(removeLeftovers(inDatabase, find, PLACEHOLDER, 645)).rejects.toThrow("has 646 rows, not 645");
+			await expect(removeLeftovers(inDatabase, find, PLACEHOLDER, 645)).rejects.toThrow("has 649 rows, not 645");
 			expect(await findLeftovers(inDatabase, find, PLACEHOLDER)).toEqual(leftovers);
 
 			expect(await removeLeftovers(inDatabase, find, PLACEHOLDER, totalRows(leftovers))).toEqual(leftovers);

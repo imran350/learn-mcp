@@ -53,6 +53,13 @@ export default defineConfig(({ mode }) => ({
 			// (src/settings.ts). Neon has the real ones, so losing this loses nothing.
 			// Made with `npx cf kv namespaces create --title learn-mcp-step-08-settings`.
 			SETTINGS_CACHE: bindings.kv({ id: "ec75f7993ab24514a6db2ffc1218c35a" }),
+			// Workers AI, for the embeddings that a search by meaning compares. There is
+			// no local version of a model, so `npm run dev` calls the real one too, with
+			// your Cloudflare sign-in. Tests don't (vitest.config.ts).
+			AI: bindings.ai({ dev: { remote: true } }),
+			// Which embedder src/search/embeddings.ts uses. Only tests get "test", which
+			// just counts words. A build for the live server always gets the real model.
+			EMBEDDER: bindings.text(mode === "test" ? "test" : "workers-ai"),
 		},
 	},
 }));

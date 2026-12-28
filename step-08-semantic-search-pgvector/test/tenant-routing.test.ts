@@ -5,8 +5,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Migration, runMigrations } from "../db/migrate.ts";
 import { migrateAll } from "../db/migrate-all.ts";
 import { type FindCompany, findCompanyWith } from "../db/real-company.ts";
+import { type CompanyToEmbed, embedCompanies, type EmbeddedCompany } from "../db/embed-company.ts";
 import { COMPANY_TABLES, findLeftovers, removeLeftovers, totalRows } from "../db/remove-unknown.ts";
 import { seedCompany } from "../db/seed.ts";
+import { chooseEmbedder } from "../src/search/embeddings.ts";
 import { changeRoute, companyRoute, type InDatabase, loadSampleData } from "../db/tenant-route.ts";
 import { TOOL_NAMES, type ToolName } from "../src/call-log.ts";
 import { forTenant } from "../src/db/client.ts";
@@ -432,6 +434,101 @@ describe("changing a tier, as the operator script does", () => {
 			await expect(changeRoute(inDatabase, anyCompany, "demo", ENTERPRISE)).rejects.toThrow(/sample data/);
 			await expect(changeRoute(inDatabase, anyCompany, "org:b", ENTERPRISE)).rejects.toThrow(/isn't a company ID/);
 		});
+	});
+});
+
+describe("npm run embed", () => {
+	const find = findCompanyWith((sql, params) => env.AUTH_DB.prepare(sql).bind(...params).raw());
+	const embedder = chooseEmbedder("test", () => Promise.reject(new Error("no network in tests")));
+	const discounts = (percent: number) => ({
+		documentId: "discounts",
+		title: "Discounts",
+		rules: [{ line: 3, content: `1. A new customer gets ${percent}% off.` }, { line: 4, content: "2. Two discounts are never added together." }],
+	});
+	const returns = { documentId: "returns", title: "Returns", rules: [{ line: 3, content: "1. Opened goods can't be returned." }] };
+
+	const policiesIn = async (client: Client, orgIds: string[]) =>
+		(await client.query("SELECT org_id, document_id, line, content, embedding_model, embedding::text FROM public.policy_passages WHERE org_id = ANY ($1) ORDER BY 1, 2, 3", [orgIds])).rows;
+	const productsIn = async (client: Client, orgId: string) =>
+		(await client.query("SELECT description_embedding_model AS model, count(*)::int AS n FROM public.products WHERE org_id = $1 GROUP BY 1", [orgId])).rows;
+
+	/** Two new companies with the sample data, one on each tier, and their policies. */
+	async function twoToEmbed(inDatabase: InDatabase): Promise<[CompanyToEmbed, CompanyToEmbed]> {
+		const a = await connectNewUser();
+		const b = await connectNewUser();
+		await changeRoute(inDatabase, find, b.orgId, ENTERPRISE);
+		for (const { orgId } of [a, b]) await loadSampleData(inDatabase, find, orgId);
+		return [{ orgId: a.orgId, policies: [discounts(15), returns] }, { orgId: b.orgId, policies: [discounts(10)] }];
+	}
+
+	it("saves each company's policies and product embeddings in its own database only", SLOW, async () => {
+		await undone(async (inDatabase, { shared, enterprise }) => {
+			const [a, b] = await twoToEmbed(inDatabase);
+			const saved: EmbeddedCompany[] = [];
+			await embedCompanies(inDatabase, find, embedder, [a, b], (company) => saved.push(company));
+			expect(saved).toEqual([
+				{ orgId: a.orgId, name: expect.any(String), binding: "HYPERDRIVE", documents: 2, passages: 3, products: 11 },
+				{ orgId: b.orgId, name: expect.any(String), binding: "HYPERDRIVE_ENTERPRISE", documents: 1, passages: 2, products: 11 },
+			]);
+
+			// Each embedding belongs to the text beside it.
+			const expected = async ({ orgId, policies }: CompanyToEmbed) => {
+				const rows = policies.flatMap((p) => p.rules.map((rule) => ({ org_id: orgId, document_id: p.documentId, ...rule, embedding_model: embedder.model })));
+				const embeddings = await embedder.embed(rows.map((r) => r.content));
+				return rows.map((row, i) => ({ ...row, embedding: (embeddings[i] ?? []).map(Math.fround) }));
+			};
+			const read = async (client: Client) => (await policiesIn(client, [a.orgId, b.orgId])).map((r) => ({ ...r, embedding: (JSON.parse(r.embedding) as number[]).map(Math.fround) }));
+			expect(await read(shared)).toEqual(await expected(a));
+			expect(await read(enterprise)).toEqual(await expected(b));
+
+			expect(await productsIn(shared, a.orgId)).toEqual([{ model: embedder.model, n: 11 }]);
+			expect(await productsIn(enterprise, b.orgId)).toEqual([{ model: embedder.model, n: 11 }]);
+			expect([await productsIn(shared, b.orgId), await productsIn(enterprise, a.orgId)]).toEqual([[], []]);
+		});
+	});
+
+	it("replaces a document when it runs again, and leaves the company's others alone", SLOW, async () => {
+		await undone(async (inDatabase, { shared }) => {
+			const [a] = await twoToEmbed(inDatabase);
+			const run = (policies: CompanyToEmbed["policies"]) => embedCompanies(inDatabase, find, embedder, [{ orgId: a.orgId, policies }], () => {});
+			await run(a.policies);
+			await run(a.policies);
+			expect(await policiesIn(shared, [a.orgId])).toHaveLength(3);
+			await run([{ ...discounts(20), rules: discounts(20).rules.slice(0, 1) }]);
+			expect((await policiesIn(shared, [a.orgId])).map((p) => p.content)).toEqual(["1. A new customer gets 20% off.", "1. Opened goods can't be returned."]);
+		});
+	});
+
+	it("changes nothing for anyone when an embedding is wrong, or an admin's own version would be lost", SLOW, async () => {
+		await undone(async (inDatabase, { shared, enterprise }) => {
+			const companies = await twoToEmbed(inDatabase);
+			const [a, b] = companies;
+			const onSaved = vi.fn();
+			// Right for the first company's texts, one number short for the last product of the second.
+			let asked = 0;
+			const failing = chooseEmbedder("workers-ai", async (texts) => {
+				asked++;
+				return { data: texts.map((_, i) => new Array<number>(asked === 5 && i === texts.length - 1 ? 1023 : 1024).fill(1)) };
+			});
+			await expect(embedCompanies(inDatabase, find, failing, companies, onSaved)).rejects.toThrow("Embedding 11 of 11 from @cf/baai/bge-m3 has 1023 numbers, not 1024.");
+			expect(asked).toBe(5);
+
+			await enterprise.query("INSERT INTO public.policy_documents (org_id, document_id, title, updated_by) VALUES ($1, 'discounts', 'Ours', 'an-admin')", [b.orgId]);
+			await expect(embedCompanies(inDatabase, find, embedder, companies, onSaved)).rejects.toThrow("has saved their own version of: discounts");
+
+			expect(onSaved).not.toHaveBeenCalled();
+			expect([await policiesIn(shared, [a.orgId, b.orgId]), await policiesIn(enterprise, [a.orgId, b.orgId])]).toEqual([[], []]);
+			expect(await productsIn(shared, a.orgId)).toEqual([{ model: null, n: 11 }]);
+		});
+	});
+
+	it("refuses the demo company, one company twice and an ID nobody has, before Neon is opened", SLOW, async () => {
+		const inDatabase = vi.fn();
+		const run = (...orgIds: string[]) => embedCompanies(inDatabase, find, embedder, orgIds.map((orgId) => ({ orgId, policies: [returns] })), () => {});
+		await expect(run("demo")).rejects.toThrow("needs no policies");
+		await expect(run(small.orgId, small.orgId)).rejects.toThrow("can't go to the same company");
+		await expect(run(small.orgId, "PASTE-B-ID")).rejects.toThrow('No company has the ID "PASTE-B-ID"');
+		expect(inDatabase).not.toHaveBeenCalled();
 	});
 });
 

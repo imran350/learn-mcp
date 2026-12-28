@@ -4,6 +4,7 @@ import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
+import { type EmbeddedPolicy, replacePolicy } from "../src/search/policy-documents.ts";
 import { addPolicy, forShared, madeUpEmbedding } from "./companies.ts";
 
 // These run against this test run's own Neon branch (test/global-setup.ts),
@@ -346,6 +347,36 @@ describe("policies and product descriptions (0012)", () => {
 			},
 			{ write: true },
 		);
+	});
+
+	it("let the Worker replace a document whole, also when five people do it at once", SLOW, async () => {
+		const org = { orgId: "org-replace" };
+		/** Version n has n rules, each naming its version. */
+		const version = (n: number): EmbeddedPolicy => ({
+			documentId: "discounts",
+			title: `Version ${n}`,
+			model: "made-up",
+			passages: Array.from({ length: n }, (_, i) => ({ line: i + 1, content: `${i + 1}. Version ${n}.`, embedding: Array.from({ length: 1024 }, (_, j) => (j === i ? 1 : 0)) })),
+		});
+		const saved = () =>
+			forShared(org, (db) =>
+				db.companyQuery<{ title: string; updated_by: string; contents: string[] }>(
+					`SELECT d.title, d.updated_by, array_agg(p.content ORDER BY p.line) AS contents
+					   FROM public.policy_documents d JOIN public.policy_passages p USING (org_id, document_id)
+					  WHERE d.org_id = $1 GROUP BY 1, 2`,
+				),
+			);
+		await Promise.all([5, 4, 3, 2, 1].map((n) => forShared(org, (db) => replacePolicy(db, version(n), `user-${n}`), { write: true })));
+		const [last, ...others] = await saved();
+		expect(others).toEqual([]);
+		// Whoever came last, all of their version is there and nothing of another one.
+		const n = last?.contents.length ?? 0;
+		expect(last).toEqual({ title: `Version ${n}`, updated_by: `user-${n}`, contents: version(n).passages.map((p) => p.content) });
+
+		// A version that can't be saved leaves the old one as it was.
+		const bad = { ...version(2), passages: version(2).passages.map((p) => ({ ...p, line: 1 })) };
+		await expect(forShared(org, (db) => replacePolicy(db, bad, "user-9"), { write: true })).rejects.toThrow(/unique constraint/);
+		expect(await saved()).toEqual([last]);
 	});
 
 	it.each([

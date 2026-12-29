@@ -31,7 +31,7 @@ const outputSchema = z.object({
 const NOTHING_CLOSE =
 	"No sales policy of this company is close enough to the question. Tell the user that the company's sales policies don't cover it. Don't guess, and don't answer from general knowledge or another company's rules.";
 const NO_POLICIES =
-	"This company hasn't saved any sales policies yet, so there is nothing to search. Tell the user that no saved policy covers this. Don't guess, and don't answer from general knowledge.";
+	"This company hasn't saved any sales policies yet, so there is nothing to search. Tell the user that no saved policy covers this. Don't guess, and don't answer from general knowledge. An admin can add a policy with add_policy_document.";
 const CITE =
 	"Answer only from these rules, and cite each one you use by document and line. Close in meaning isn't always an answer: if none of them settles the question, say that the company's sales policies don't cover it.";
 

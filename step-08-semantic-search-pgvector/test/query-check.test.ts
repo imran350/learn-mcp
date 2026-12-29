@@ -1,7 +1,7 @@
 import { env, withEnv } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
-import { asOwner, forShared, threeCompanies } from "./companies.ts";
+import { addPolicy, asOwner, forShared, threeCompanies } from "./companies.ts";
 import { callingDirectly, callTool, connect, type Connection, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
 import { allReads } from "./tool-calls.ts";
 
@@ -61,6 +61,20 @@ describe("query check: every tool, with row-level security out of the way", () =
 			expect((await callTool(b.token, "update_company_settings", { currency: "PKR" })).isError).toBeUndefined();
 			expect([await currency(a), await currency(b), await currency(c)]).toEqual(["EUR", "PKR", null]);
 		});
+	});
+
+	it("keeps add_policy_document to the caller's own document, also when another company uses the same ID", SLOW, async () => {
+		await asOwner((client) => addPolicy(client, a.orgId, "discounts", ["1. New customers get 15% off.", "2. Schools get 10% off."]));
+		const saved = (who: Connection) =>
+			asOwner(async (client) => (await client.query("SELECT document_id, line, content FROM public.policy_passages WHERE org_id = $1 ORDER BY 1, 2", [who.orgId])).rows);
+		const before = await saved(a);
+		expect(before).toHaveLength(2);
+		const reply = await asBypassingOwner(() => callTool(b.token, "add_policy_document", { document: "discounts", text: "# Discounts\n1. Nobody gets a discount." }));
+		// Company B's old version had two rules too. Company A's aren't counted, and are still there.
+		expect(reply.structuredContent).toEqual({ document: "discounts", title: "Discounts", rules: 1, previousRules: 2 });
+		expect(await saved(a)).toEqual(before);
+		expect((await saved(b)).filter((p) => p.document_id === "discounts")).toEqual([{ document_id: "discounts", line: 2, content: "1. Nobody gets a discount." }]);
+		expect(await saved(c)).toEqual([]);
 	});
 
 	it("gives create_order the same reply", SLOW, async () => {

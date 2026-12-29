@@ -1,7 +1,6 @@
 import type { TenantDb } from "../src/db/client.ts";
 import { type Embedder, toVector } from "../src/search/embeddings.ts";
-import { replacePolicy } from "../src/search/policy-documents.ts";
-import type { PolicyRule } from "../src/search/policy-text.ts";
+import { embedPolicy, type Policy, replacePolicy } from "../src/search/policy-documents.ts";
 import { bindingFor, type DatabaseBinding, SHARED_BINDING } from "../src/tenant/route.ts";
 import { DEMO_ORG, setCompany } from "./company.ts";
 import type { SqlClient } from "./migrate.ts";
@@ -16,12 +15,6 @@ import { companyRoute, type InDatabase } from "./tenant-route.ts";
  * ID or a failing model stops it before anything has changed. Each company is
  * one transaction, and running it again replaces what it saved before.
  */
-
-export interface Policy {
-	documentId: string;
-	title: string;
-	rules: PolicyRule[];
-}
 
 export interface CompanyToEmbed {
 	orgId: string;
@@ -97,15 +90,7 @@ export async function embedCompanies(
 	const ready = [];
 	for (const company of found) {
 		const policies = [];
-		for (const { documentId, title, rules } of company.policies) {
-			const embeddings = await embedder.embed(rules.map((r) => r.content));
-			policies.push({
-				documentId,
-				title,
-				model: embedder.model,
-				passages: rules.map((rule, i) => ({ ...rule, embedding: embeddings[i] ?? [] })),
-			});
-		}
+		for (const policy of company.policies) policies.push(await embedPolicy(embedder, policy));
 		ready.push({ ...company, policies, productEmbeddings: await embedder.embed(company.products.map((p) => p.description)) });
 	}
 

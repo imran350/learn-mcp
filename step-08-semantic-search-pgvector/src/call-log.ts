@@ -15,6 +15,7 @@ import { tenantName } from "./tenant/names.ts";
 
 /** Every tool. The log uses these names only, never text a caller sent. */
 export const TOOL_NAMES = [
+	"add_policy_document",
 	"answer_business_question",
 	"compare_designs",
 	"create_order",

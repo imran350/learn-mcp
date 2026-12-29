@@ -223,6 +223,7 @@ describe("describe_schema and the tool list", () => {
 		const tools = new Map(listed.result.tools.map((t) => [t.name, t]));
 		// Destructive means it overwrites or removes something, not only adds.
 		const writes: Record<string, { destructiveHint: boolean }> = {
+			add_policy_document: { destructiveHint: true },
 			create_order: { destructiveHint: false },
 			invite_member: { destructiveHint: false },
 			remove_member: { destructiveHint: true },
@@ -242,6 +243,7 @@ describe("describe_schema and the tool list", () => {
 		expect(inputs("list_my_companies")).toEqual([]);
 		expect(inputs("search_sales_policy")).toEqual(["question"]);
 		expect(inputs("find_products")).toEqual(["need"]);
+		expect(inputs("add_policy_document")).toEqual(["document", "text"]);
 		expect(inputs("update_company_settings")).toEqual(["currency", "fiscalYearStartMonth", "monthlySalesThreshold"]);
 		expect(inputs("invite_member")).toEqual(["email", "role"]);
 		expect(inputs("remove_member")).toEqual(["email"]);

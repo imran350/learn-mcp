@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { RequestScope } from "./auth/token.ts";
+import { registerAddPolicyDocument } from "./tools/add-policy-document.ts";
 import { registerAnswerBusinessQuestion } from "./tools/answer-business-question.ts";
 import { registerCompareDesigns } from "./tools/compare-designs.ts";
 import { toolContext } from "./tools/context.ts";
@@ -66,6 +67,8 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	// Search by meaning, in the same database and under the same policies.
 	registerSearchSalesPolicy(server, ctx, run);
 	registerFindProducts(server, ctx, run);
+	// Admin-only, like the four above.
+	registerAddPolicyDocument(server, ctx, run);
 
 	return server;
 }

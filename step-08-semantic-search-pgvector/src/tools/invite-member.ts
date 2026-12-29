@@ -20,7 +20,7 @@ export function registerInviteMember(server: McpServer, ctx: ToolContext, run: R
 		{
 			title: "Invite a member",
 			description:
-				"Invite someone to the user's current company by email, as a member or an admin. An admin can invite and remove people and change settings, so use the admin role only when the user asks for it. Stockroom sends no email: give the user the acceptAt address to pass on, and say that the person must sign in there with the invited email, which Stockroom's support must have verified first. Inviting the same address again renews the invitation and its role. Only company admins may use this; for anyone else it returns a permission error, so don't retry it for a member.",
+				"Invite someone to the user's current company by email, as a member or an admin. An admin can invite and remove people, change settings and replace sales policies, so use the admin role only when the user asks for it. Stockroom sends no email: give the user the acceptAt address to pass on, and say that the person must sign in there with the invited email, which Stockroom's support must have verified first. Inviting the same address again renews the invitation and its role. Only company admins may use this; for anyone else it returns a permission error, so don't retry it for a member.",
 			inputSchema: z.strictObject({
 				email: emailInput.describe("The person's email address. They can only accept with this exact address, so check it with the user."),
 				// The invited person's role, not the caller's. That is never an input.

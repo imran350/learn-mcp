@@ -8,7 +8,7 @@ import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
 import { tenantKey } from "../../src/tenant/names.ts";
 import { embeddingsOf, returnsOf } from "../companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims, EMPTY_CACHE, openBrowser, refresh, type ToolResult } from "../helpers.ts";
-import { partOfTest } from "../on-its-own.ts";
+import { partOfTest, undoBeforeNextTest } from "../on-its-own.ts";
 import { allReads, each, READS, VALID, WRITES } from "../tool-calls.ts";
 import { asOwnerOf, authDb, BYPASSING, type Company, fingerprint, inSuite, requestOf, secretsIn, type Tier, twoCompanies, withBindings } from "./two-companies.ts";
 
@@ -39,6 +39,8 @@ const settingsKey = ({ admin }: Company) => `org:${admin.orgId}:settings`;
 
 /** Every field a tool takes text in, and so could be handed another company's name or ID. */
 const TEXT_FIELDS: Record<ToolName, ((guess: string) => Record<string, unknown>)[]> = {
+	// Neither has a numbered rule, so nothing is saved. A test of its own saves with the victim's document IDs.
+	add_policy_document: [(document) => ({ document, text: "No rules." }), (text) => ({ document: "discounts", text })],
 	answer_business_question: [(question) => ({ question })],
 	compare_designs: [(question) => ({ question })],
 	create_order: [
@@ -145,6 +147,8 @@ describe.each([
 		await leavesVictimAlone(async () => {
 			const reads = await allReads({ attacker: attacker.admin });
 			const writes = [
+				// The rules it already has, so the later tests find the same ones.
+				{ call: "add_policy_document", reply: await call("add_policy_document", { document: "discounts", text: ["# discounts", ...rulesOf(attacker.own).slice(0, 2)].join("\n") }) },
 				{ call: "create_order", reply: await call("create_order", { customer: "shop@b.example", items: [{ product: `${attacker.own} Drill`, quantity: 1 }], requestId: crypto.randomUUID() }) },
 				{ call: "update_company_settings", reply: await call("update_company_settings", { currency: "PKR", fiscalYearStartMonth: 7 }) },
 				{ call: "invite_member", reply: await call("invite_member", { email: "new-person@example.test" }) },
@@ -177,7 +181,8 @@ describe.each([
 
 	attempt("with the victim's names, order numbers, emails and IDs in every text field: the same answer as for made-up ones", async () => {
 		const { orgId, userId, email } = victim.admin;
-		const letters = (value: string) => value.replace(/[a-z0-9]/gi, "q");
+		// Capitals stay capitals: some fields refuse them, whoever's name it is.
+		const letters = (value: string) => value.replace(/[a-z0-9]/g, "q").replace(/[A-Z]/g, "Q");
 		// The same words, except for the part that is only the victim's.
 		const guesses = [
 			...[victim.own, victim.copy].flatMap((marker) => ["", " Shop", " Quetta", " Drill", "-1"].map((rest) => ({ real: marker + rest, madeUp: letters(marker) + rest }))),
@@ -313,6 +318,33 @@ describe.each([
 			await each([...writes], ([what, sql, params, why]) => expect(asWorker((db) => db.catalogQuery(sql, [...params]), { write: true }), what).rejects.toThrow(why));
 		});
 		tried("policies in SQL", 12);
+	});
+
+	attempt("with the IDs of the victim's policies, to replace them: it saves documents of the attacker's own", async () => {
+		// One ID that every company has, and two that only the victim has: in its own database, and in the attacker's.
+		const documents = ["discounts", returnsOf(victim.own), returnsOf(victim.copy)];
+		const save = (extra: string) =>
+			each(documents, (document) => call("add_policy_document", { document, text: ["# discounts", ...rulesOf(attacker.own).slice(0, 2), ...(extra ? [extra] : [])].join("\n") }), 1);
+		const before = (reply: ToolResult) => reply.structuredContent?.previousRules;
+		undoBeforeNextTest(async () => {
+			await asOwnerOf(from, (client) => client.query("DELETE FROM public.policy_documents WHERE org_id = $1 AND document_id = ANY ($2)", [attacker.admin.orgId, documents.slice(1)]));
+		});
+		await leavesVictimAlone(async () => {
+			const first = await save("3. A third rule.");
+			for (const [i, reply] of first.entries()) {
+				expect(reply.isError, documents[i]).toBeUndefined();
+				expect(said(reply), documents[i]).not.toMatch(/another company|someone else/i);
+			}
+			// Null: no word that somebody else has these.
+			expect(first.map(before)).toEqual([2, null, null]);
+			// Again with row-level security alone, and with the company filter alone.
+			expect((await withoutCompanyFilters(() => save("3. A third rule."))).map(before)).toEqual([3, 3, 3]);
+			await withBindings(BYPASSING, async () => expect((await save("")).map(before)).toEqual([3, 3, 3]));
+		});
+		// The victim still finds its own rule under the ID that both have.
+		const found = await call("search_sales_policy", { question: rulesOf(victim.own)[0] }, victim.admin.token);
+		expect((found.structuredContent?.passages as Record<string, unknown>[])[0]).toMatchObject({ document: "discounts", text: rulesOf(victim.own)[0] });
+		tried("policy documents replaced by their ID", documents.length * 3);
 	});
 
 	attempt("with the victim's own rules and product descriptions as the search: only the attacker's own come back", async () => {

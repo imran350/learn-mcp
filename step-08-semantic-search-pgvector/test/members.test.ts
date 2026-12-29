@@ -228,6 +228,7 @@ describe("a member who isn't an admin", () => {
 			["remove_member", { email: admin.email }],
 			["update_company_settings", { currency: "PKR" }],
 			["list_company_members", {}],
+			["add_policy_document", { document: "discounts", text: "# Discounts\n\n1. Everything is free.\n" }],
 		] as const) {
 			const refused = await callTool(member.token, tool, args);
 			expect(refused.isError, tool).toBe(true);
@@ -238,6 +239,7 @@ describe("a member who isn't an admin", () => {
 		expect(await count("member", '"organizationId" = ?', admin.orgId)).toBe(2);
 		// Reading them is for everyone.
 		expect((await callTool(member.token, "get_company_settings", {})).structuredContent).toMatchObject({ currency: null });
+		expect((await callTool(member.token, "search_sales_policy", { question: "Everything is free." })).structuredContent).toMatchObject({ abstained: true });
 	});
 
 	it("includes an admin demoted a moment ago", SLOW, async () => {

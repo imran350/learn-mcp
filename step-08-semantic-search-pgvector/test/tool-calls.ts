@@ -30,6 +30,7 @@ export const READS: Call[] = [
 
 /** One input each tool accepts, so that a refusal can only be about what a test adds to it. */
 export const VALID: Record<ToolName, Record<string, unknown>> = {
+	add_policy_document: { document: "opening-hours", text: "# Opening hours\n\n1. The shop opens at nine.\n" },
 	answer_business_question: { question: "best_customers" },
 	compare_designs: { question: "revenue_by_city" },
 	create_order: { customer: "Nobody Trading", items: [{ product: "Nothing", quantity: 1 }], requestId: "tenant-context-1" },
@@ -48,7 +49,7 @@ export const VALID: Record<ToolName, Record<string, unknown>> = {
 };
 
 /** The tools that change something. READS leaves them out. */
-export const WRITES = ["create_order", "invite_member", "remove_member", "update_company_settings"];
+export const WRITES = ["add_policy_document", "create_order", "invite_member", "remove_member", "update_company_settings"];
 
 export const TOOL_NAMES = [...new Set(READS.map((call) => call.tool)), ...WRITES].sort();
 

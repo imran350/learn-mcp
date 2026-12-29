@@ -19,20 +19,33 @@ export interface PolicyRule {
 }
 
 export interface PolicyText {
-	/** From a first line like "# Returns", if there is one. */
-	title: string | undefined;
+	/** From a first line like "# Returns". */
+	title: string;
 	rules: PolicyRule[];
 }
 
-/** The document can't be split. The message says what to change. */
+/**
+ * The largest document one call may save. The whole text goes through the chat,
+ * and every rule through the embedding model. A rule also has a limit of its own:
+ * a long one is usually several rules, with one blurred meaning that no question
+ * is close to, and an answer can hold three of them.
+ */
+export const POLICY_LIMITS = { characters: 20_000, rules: 100, ruleCharacters: 1_000, titleCharacters: 100 };
+
+/** The document can't be split, or is too large. The message says what to change. */
 export class PolicyFormatError extends Error {
 	override name = "PolicyFormatError";
 }
+
+const AS_SEVERAL = 'Save it as several documents, each with its own ID, such as "returns" and "delivery".';
 
 // At the very start of the line, so an indented list inside a rule stays with it.
 const RULE = /^\d{1,3}\.\s+\S/;
 
 export function splitPolicy(text: string): PolicyText {
+	const most = POLICY_LIMITS;
+	if (text.length > most.characters) throw new PolicyFormatError(`This document is too large: it has ${text.length} characters, and the most is ${most.characters}. ${AS_SEVERAL}`);
+
 	let title: string | undefined;
 	const rules: PolicyRule[] = [];
 	for (const [i, raw] of text.split(/\r?\n/).entries()) {
@@ -46,5 +59,15 @@ export function splitPolicy(text: string): PolicyText {
 		else throw new PolicyFormatError(`Line ${i + 1} isn't part of a numbered rule, so no search could find it. Put it in a rule that starts with a number, such as "3. ".`);
 	}
 	if (rules.length === 0) throw new PolicyFormatError('There are no numbered rules. Start each rule on its own line with a number, such as "1. ".');
+	if (!title) throw new PolicyFormatError('There is no title. Start with one on a line of its own, such as "# Discounts".');
+
+	if (title.length > most.titleCharacters) throw new PolicyFormatError(`The title is too long: it has ${title.length} characters, and the most is ${most.titleCharacters}.`);
+	if (rules.length > most.rules) throw new PolicyFormatError(`This document is too large: it has ${rules.length} rules, and the most is ${most.rules}. ${AS_SEVERAL}`);
+	const long = rules.find(({ content }) => content.length > most.ruleCharacters);
+	if (long) {
+		throw new PolicyFormatError(
+			`The rule on line ${long.line} is too long: it has ${long.content.length} characters, and the most is ${most.ruleCharacters}. Make it several numbered rules, each with its own exceptions inside it.`,
+		);
+	}
 	return { title, rules };
 }

@@ -192,7 +192,7 @@ describe("when the search itself fails", () => {
 		for (const reply of replies) {
 			expect(reply.isError).toBe(true);
 			expect(reply.structuredContent).toBeUndefined();
-			expect(said(reply)).toContain("could not search by meaning");
+			expect(said(reply)).toContain("could not use the embedding model");
 			expect(said(reply)).toMatch(/don't tell the user that/);
 			expect(said(reply)).not.toContain("hunter2");
 		}

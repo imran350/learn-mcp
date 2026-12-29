@@ -46,7 +46,7 @@ export function toolRunner(ctx: Pick<TenantContext, "orgId" | "userId" | "client
 			result = await body();
 		} catch (error) {
 			logCall(ctx, { tool, outcome: "failed", code: errorCode(error), ms: Date.now() - started });
-			const problem = error instanceof EmbeddingError ? "could not search by meaning" : "could not reach the database";
+			const problem = error instanceof EmbeddingError ? "could not use the embedding model" : "could not reach the database";
 			return toolError(`${tool} ${problem}. ${whatToDo}`);
 		}
 		logCall(ctx, { tool, outcome: result.isError ? "refused" : "ok", ms: Date.now() - started });

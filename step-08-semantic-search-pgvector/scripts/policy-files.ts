@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Policy } from "../db/embed-company.ts";
-import { PolicyFormatError, splitPolicy } from "../src/search/policy-text.ts";
+import type { Policy } from "../src/search/policy-documents.ts";
+import { splitPolicy } from "../src/search/policy-text.ts";
 
 const POLICIES = join(import.meta.dirname, "..", "policies");
 
@@ -11,9 +11,7 @@ export function readPolicies(set: string): Policy[] {
 	if (files.length === 0) throw new Error(`policies/${set} has no .md files.`);
 	return files.map((file) => {
 		try {
-			const { title, rules } = splitPolicy(readFileSync(join(POLICIES, set, file), "utf8"));
-			if (!title) throw new PolicyFormatError('Start it with a title, such as "# Discounts".');
-			return { documentId: basename(file, ".md"), title, rules };
+			return { documentId: basename(file, ".md"), ...splitPolicy(readFileSync(join(POLICIES, set, file), "utf8")) };
 		} catch (error) {
 			throw new Error(`policies/${set}/${file}: ${error instanceof Error ? error.message : String(error)}`);
 		}

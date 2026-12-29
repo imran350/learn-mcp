@@ -23,14 +23,14 @@ function database(models: Record<string, unknown>[], similarities: number[] = []
 }
 
 describe("what counts as near enough", () => {
-	it("for a rule, with bge-m3: 0.55 or more", async () => {
-		const { forTenant } = database([{ model: WORKERS_AI_MODEL }], [0.7123456, 0.55, 0.5499]);
-		expect(await searchPolicies(forTenant, real, "?")).toEqual({ passages: [{ similarity: 0.712 }, { similarity: 0.55 }], anyPolicies: true });
+	it("for a rule, with bge-m3: 0.57 or more", async () => {
+		const { forTenant } = database([{ model: WORKERS_AI_MODEL }], [0.7123456, 0.57, 0.5699]);
+		expect(await searchPolicies(forTenant, real, "?")).toEqual({ passages: [{ similarity: 0.712 }, { similarity: 0.57 }], anyPolicies: true });
 	});
 
 	it("for a product, with bge-m3: 0.6 or more", async () => {
 		const { forTenant } = database([{ model: WORKERS_AI_MODEL, products: 9 }, { model: null, products: 2 }], [0.6, 0.5999]);
-		expect(await searchProducts(forTenant, real, "?")).toEqual({ products: [{ similarity: 0.6 }], searched: 9, notSearched: 2 });
+		expect(await searchProducts(forTenant, real, "?")).toEqual({ products: [{ similarity: 0.6, foundBy: "meaning" }], searched: 9, notSearched: 2 });
 	});
 
 	it("is unknown for a model nobody has measured, so it refuses to search with it", async () => {
@@ -57,11 +57,16 @@ describe("a search", () => {
 		const { queries, forTenant } = database([{ model: WORKERS_AI_MODEL }]);
 		await searchPolicies(forTenant, real, "a secret question");
 		await searchProducts(forTenant, real, "a secret need");
+		// Only a need with a code in it is also searched by words.
 		expect(queries).toHaveLength(4);
+		await searchProducts(forTenant, real, "a secret 5L need");
+		expect(queries).toHaveLength(7);
+		const byCode = queries.filter((q) => q.params.some(Array.isArray));
+		expect(byCode.map((q) => q.params[1])).toEqual([["5l"]]);
 		for (const { sql, params } of queries) {
 			expect(sql).toMatch(/org_id = \$1/);
 			expect(JSON.stringify([sql, params])).not.toContain("secret");
 		}
-		for (const { params } of queries.filter((q) => q.sql.includes("<=>"))) expect(params).toEqual([expect.stringMatching(/^\[0\.03,/), WORKERS_AI_MODEL]);
+		for (const { params } of queries.filter((q) => q.sql.includes("<=>") && !byCode.includes(q))) expect(params).toEqual([expect.stringMatching(/^\[0\.03,/), WORKERS_AI_MODEL]);
 	});
 });

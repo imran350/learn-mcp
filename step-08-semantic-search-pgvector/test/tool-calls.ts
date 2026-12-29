@@ -22,10 +22,12 @@ export const READS: Call[] = [
 	// Letters that customers and products of every company have in their names.
 	{ tool: "list_orders", args: { limit: 50, customer: "o", product: "s" } },
 	{ tool: "answer_business_question", args: { question: "quiet_customers", from: "2026-03-01", to: "2026-04-30" } },
-	// The first two find something in a company made by addMarkedCompany(), the last one in the sample data.
+	// The first two find something in a company made by addMarkedCompany(), the last two in the sample data.
 	{ tool: "search_sales_policy", args: { question: "What do new customers get off?" } },
 	{ tool: "find_products", args: { need: "a drill for a job" } },
 	{ tool: "find_products", args: { need: "boxes for packing orders" } },
+	// By its code, which is another query.
+	{ tool: "find_products", args: { need: "a bin in 40L" } },
 ];
 
 /** One input each tool accepts, so that a refusal can only be about what a test adds to it. */

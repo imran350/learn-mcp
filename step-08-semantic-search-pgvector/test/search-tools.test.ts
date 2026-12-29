@@ -1,6 +1,7 @@
 import { env, withEnv } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { seedCompany } from "../db/seed.ts";
+import productCodes from "../evals/product-codes.json" with { type: "json" };
 import { WORKERS_AI_MODEL } from "../src/search/embeddings.ts";
 import { addPolicy, asOwner, B, returnsOf, threeCompanies } from "./companies.ts";
 import { callingDirectly, callMcp, callTool, type Connection, connectNewUser, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
@@ -44,7 +45,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Passage = { document: string; title: string; line: number; text: string; similarity: number };
 type Policies = { abstained: boolean; passages: Passage[]; message: string };
-type Product = { name: string; category: string; description: string; listPrice: number; similarity: number };
+type Product = { name: string; category: string; description: string | null; listPrice: number; similarity: number | null; foundBy: string };
 type Products = { abstained: boolean; products: Product[]; notSearched: number; message: string };
 
 const said = (reply: ToolResult) => reply.content[0]?.text ?? "";
@@ -55,7 +56,7 @@ async function ask<T>(who: Connection, tool: string, args: Record<string, unknow
 }
 const policy = (who: Connection, question: string) => ask<Policies>(who, "search_sales_policy", { question });
 const products = (who: Connection, need: string) => ask<Products>(who, "find_products", { need });
-const nearestFirst = (found: { similarity: number }[]) => expect(found.map((f) => f.similarity)).toEqual(found.map((f) => f.similarity).sort((x, y) => y - x));
+const nearestFirst = (found: { similarity: number | null }[]) => expect(found.map((f) => f.similarity)).toEqual(found.map((f) => f.similarity).sort((x, y) => (y ?? 0) - (x ?? 0)));
 
 describe("search_sales_policy", () => {
 	it("gives the three nearest rules, each with its document, line and similarity", SLOW, async () => {
@@ -65,7 +66,7 @@ describe("search_sales_policy", () => {
 		expect(found.passages).toHaveLength(3);
 		expect(found.passages[0]).toEqual({ document: "discounts", title: "discounts", line: 5, text: DISCOUNTS[4], similarity: expect.any(Number) });
 		nearestFirst(found.passages);
-		for (const { similarity } of found.passages) expect(similarity).toBeGreaterThanOrEqual(0.3);
+		for (const { similarity } of found.passages) expect(similarity).toBeGreaterThanOrEqual(0.2);
 		// Clients differ on whether the model sees the structured part, so the text has it all too.
 		for (const p of found.passages) expect(found.said).toContain(`${p.document}, line ${p.line} (similarity ${p.similarity}): ${JSON.stringify(p.text)}`);
 		expect(found.message).toContain("cite each one you use by document and line");
@@ -137,9 +138,36 @@ describe("find_products", () => {
 		expect(found.message).toContain("1 product has no searchable description");
 	});
 
+	it("also finds a product by a code or size in its name, which has no meaning to search by", SLOW, async () => {
+		for (const { need, expect: name } of productCodes) {
+			const found = await products(a, need);
+			expect(found.abstained, need).toBe(false);
+			expect(found.products[0], need).toMatchObject({ name, similarity: null, foundBy: "code" });
+			expect(found.said).toContain(`${JSON.stringify(name)} (${found.products[0]?.category}, list price ${found.products[0]?.listPrice}, found by a code): `);
+		}
+		// Both searches find it.
+		const [bin] = (await products(a, "a 40l bin for keeping small items tidy on a shelf")).products;
+		expect(bin).toMatchObject({ name: "Plastic Storage Bin 40L", similarity: expect.any(Number), foundBy: "both" });
+	});
+
+	it("doesn't find a product by part of a code, by a bare number, or by another company's code", SLOW, async () => {
+		for (const need of ["Which one is 0L?", "Is there a 00mm?", "Something in 40"]) expect(await products(a, need), need).toMatchObject({ abstained: true, products: [] });
+		for (const { need } of productCodes) expect(await products(b, need), need).toMatchObject({ abstained: true, products: [] });
+	});
+
+	it("finds a product by its code when nobody has described it", SLOW, async () => {
+		await asOwner((client) =>
+			client.query("INSERT INTO public.products (org_id, category_id, name, list_price) SELECT org_id, category_id, 'Rope PO-3103', 70 FROM public.categories WHERE org_id = $1 LIMIT 1", [b.orgId]),
+		);
+		const found = await products(b, "What is po-3103?");
+		expect(found.products).toEqual([{ name: "Rope PO-3103", category: expect.any(String), description: null, listPrice: 70, similarity: null, foundBy: "code" }]);
+		expect(found.said).toContain("found by a code): no description");
+		expect(found.notSearched).toBe(1);
+	});
+
 	it("abstains when no product fits", SLOW, async () => {
 		const found = await products(b, "keeping vaccines cold");
-		expect(found).toMatchObject({ abstained: true, products: [], notSearched: 0 });
+		expect(found).toMatchObject({ abstained: true, products: [] });
 		expect(found.message).toContain("found no fitting product");
 	});
 

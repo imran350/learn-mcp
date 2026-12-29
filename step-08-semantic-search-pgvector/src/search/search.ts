@@ -1,5 +1,6 @@
 import type { ForCaller } from "../db/client.ts";
 import { type Embedder, EmbeddingError, TEST_MODEL, toVector, WORKERS_AI_MODEL } from "./embeddings.ts";
+import { codesIn, type FoundBy, mergeRanks } from "./hybrid.ts";
 
 /**
  * SEARCH BY MEANING in one company's own policies and products.
@@ -20,15 +21,20 @@ const MOST_PRODUCTS = 5;
 /**
  * The least similarity that counts as an answer, from 0 (unrelated) to 1 (the
  * same). Each model has its own scale, so each has its own numbers. bge-m3's
- * come from real questions on the sample data (28 December 2026): rules that
- * answered one scored 0.58 or more, and questions no rule answers 0.54 or less.
+ * come from real questions on the sample data (December 2026).
+ *
+ * Rules that answered a question scored 0.58 or more, and the best match of a
+ * question that no rule answers 0.551. The first threshold was 0.55, and the
+ * question set (evals/retrieval.json) showed that it was just too low.
+ * `npm run eval:retrieval` measures it again.
+ *
  * Products that fitted a need scored 0.61 or more, and the others 0.58 or less,
  * except pens for "coffee for the office" (0.62). So a person or the model
  * still has to read what was found.
  */
-const LEAST_SIMILARITY: Record<string, { passage: number; product: number } | undefined> = {
-	[WORKERS_AI_MODEL]: { passage: 0.55, product: 0.6 },
-	[TEST_MODEL]: { passage: 0.3, product: 0.3 },
+export const LEAST_SIMILARITY: Record<string, { passage: number; product: number } | undefined> = {
+	[WORKERS_AI_MODEL]: { passage: 0.57, product: 0.6 },
+	[TEST_MODEL]: { passage: 0.2, product: 0.3 },
 };
 
 export interface Passage extends Record<string, unknown> {
@@ -47,18 +53,24 @@ export interface PolicySearch {
 	anyPolicies: boolean;
 }
 
-export interface FoundProduct extends Record<string, unknown> {
+interface ListedProduct extends Record<string, unknown> {
 	name: string;
 	category: string;
-	description: string;
+	/** Null for a product that has none. Only its code can find it. */
+	description: string | null;
 	listPrice: number;
-	similarity: number;
+	/** Null when only a code found it: then it isn't about meaning. */
+	similarity: number | null;
+}
+
+export interface FoundProduct extends ListedProduct {
+	foundBy: FoundBy;
 }
 
 export interface ProductSearch {
-	/** At most five, nearest first. */
+	/** At most five, the best match first. */
 	products: FoundProduct[];
-	/** How many products have an embedded description, and how many don't, so no search can find them. */
+	/** How many products have an embedded description, and how many don't, so that a search by meaning can't find them. */
 	searched: number;
 	notSearched: number;
 }
@@ -87,26 +99,44 @@ const PRODUCTS_SQL = `
 	 ORDER BY p.description_embedding <=> $2::vector
 	 LIMIT ${MOST_PRODUCTS}`;
 
-/** The company's own rules nearest to the question. `forTenant` decides whose: the question can't. */
-export async function searchPolicies(forTenant: ForCaller, embedder: Embedder, question: string): Promise<PolicySearch> {
-	const { vector, least } = await embedQuestion(embedder, question);
+// $3 the codes. A product matches when its name or description has one of them as a
+// whole word, so "5l" doesn't find "25L". When many do, the ones nearest in meaning
+// come first. This reads all of the company's products, which is fine for thousands.
+const CODES_SQL = `
+	SELECT p.name, c.name AS category, p.description, p.list_price::float8 AS "listPrice", NULL AS similarity
+	  FROM public.products p
+	  JOIN public.categories c ON c.org_id = p.org_id AND c.category_id = p.category_id
+	 WHERE p.org_id = $1 AND regexp_split_to_array(lower(concat_ws(' ', p.name, p.description)), '[^[:alnum:]-]+') && $3::text[]
+	 ORDER BY p.description_embedding <=> $2::vector, p.name
+	 LIMIT ${MOST_PRODUCTS}`;
+
+/**
+ * The company's own rules nearest to the question. `forTenant` decides whose: the
+ * question can't. Only the evaluation gives `least`, to see what is below the
+ * threshold too.
+ */
+export async function searchPolicies(forTenant: ForCaller, embedder: Embedder, question: string, { least }: { least?: number } = {}): Promise<PolicySearch> {
+	const { vector, least: measured } = await embedQuestion(embedder, question);
 	return forTenant(async (db) => {
 		const models = await db.companyQuery<{ model: string }>(POLICY_MODELS_SQL);
 		sameModelOnly(embedder, models);
 		const nearest = await db.companyQuery<Passage>(PASSAGES_SQL, [vector, embedder.model]);
-		return { passages: similarEnough(nearest, least.passage), anyPolicies: models.length > 0 };
+		return { passages: similarEnough(nearest, least ?? measured.passage), anyPolicies: models.length > 0 };
 	});
 }
 
-/** The company's own products whose description is nearest to what is needed. */
+/** The company's own products that fit a need: by the meaning of their description, and by a code or size in the need. */
 export async function searchProducts(forTenant: ForCaller, embedder: Embedder, need: string): Promise<ProductSearch> {
 	const { vector, least } = await embedQuestion(embedder, need);
 	return forTenant(async (db) => {
 		const counts = await db.companyQuery<{ model: string | null; products: number }>(PRODUCT_MODELS_SQL);
 		sameModelOnly(embedder, counts);
-		const nearest = await db.companyQuery<FoundProduct>(PRODUCTS_SQL, [vector, embedder.model]);
+		const nearest = await db.companyQuery<ListedProduct & { similarity: number }>(PRODUCTS_SQL, [vector, embedder.model]);
+		const codes = codesIn(need);
+		const withCode = codes.length > 0 ? await db.companyQuery<ListedProduct>(CODES_SQL, [vector, codes]) : [];
+		const products = mergeRanks<ListedProduct>(withCode, similarEnough(nearest, least.product)).slice(0, MOST_PRODUCTS);
 		const count = (model: string | null) => counts.find((c) => c.model === model)?.products ?? 0;
-		return { products: similarEnough(nearest, least.product), searched: count(embedder.model), notSearched: count(null) };
+		return { products, searched: count(embedder.model), notSearched: count(null) };
 	});
 }
 

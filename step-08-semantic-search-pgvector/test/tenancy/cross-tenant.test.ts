@@ -181,8 +181,10 @@ describe.each([
 
 	attempt("with the victim's names, order numbers, emails and IDs in every text field: the same answer as for made-up ones", async () => {
 		const { orgId, userId, email } = victim.admin;
-		// Capitals stay capitals: some fields refuse them, whoever's name it is.
-		const letters = (value: string) => value.replace(/[a-z0-9]/g, "q").replace(/[A-Z]/g, "Q");
+		// Capitals stay capitals: some fields refuse them, whoever's name it is. Not "q":
+		// the test embedder has only 1,024 places for words, and "qqqq" shares one with
+		// "customers", so a made-up name would be a little like a rule about customers.
+		const letters = (value: string) => value.replace(/[a-z0-9]/g, "x").replace(/[A-Z]/g, "X");
 		// The same words, except for the part that is only the victim's.
 		const guesses = [
 			...[victim.own, victim.copy].flatMap((marker) => ["", " Shop", " Quetta", " Drill", "-1"].map((rest) => ({ real: marker + rest, madeUp: letters(marker) + rest }))),

@@ -31,7 +31,7 @@ export interface EmbeddedCompany {
 }
 
 /** The TenantDb a tool gets, for an operator's script, so both save policies with the same code. */
-function asTenant(client: SqlClient, orgId: string): TenantDb {
+export function asTenant(client: SqlClient, orgId: string): TenantDb {
 	const query = async <Row>(sql: string, params: unknown[]) => (await client.query(sql, params)).rows as Row[];
 	return {
 		orgId,

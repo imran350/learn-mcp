@@ -78,8 +78,8 @@ export interface ProductSearch {
 const POLICY_MODELS_SQL = "SELECT DISTINCT embedding_model AS model FROM public.policy_passages WHERE org_id = $1";
 
 // $1 the company, $2 the question's embedding, $3 its model. <=> is the cosine
-// distance: 0 for the same direction. Sorted by nothing else, so that a vector
-// index could be used later.
+// distance: 0 for the same direction. Sorted by nothing else, because the index (0013)
+// can give rows only in exactly this order.
 const PASSAGES_SQL = `
 	SELECT p.document_id AS document, d.title, p.line, p.content AS text, 1 - (p.embedding <=> $2::vector) AS similarity
 	  FROM public.policy_passages p
@@ -110,6 +110,17 @@ const CODES_SQL = `
 	 ORDER BY p.description_embedding <=> $2::vector, p.name
 	 LIMIT ${MOST_PRODUCTS}`;
 
+// For the day Postgres uses the vector index (0013). It holds every company's passages
+// and knows nothing of companies: it gives its 40 nearest, and only then are the other
+// companies' taken out. When a bigger company's rules fill those 40, the search would
+// abstain, though the company does have a rule. So:
+// - iterative_scan: ask the index for more until three are left, nearest first, or
+//   until its memory limit;
+// - ef_search: look at 200, not 40. Of the true top three, 40 found 69 of 72 in a
+//   company with 10,000 rules, and 200 found them all.
+// For this transaction only, like the company.
+const INDEX_SETTINGS_SQL = "SELECT set_config('hnsw.iterative_scan', 'strict_order', true), set_config('hnsw.ef_search', '200', true)";
+
 /**
  * The company's own rules nearest to the question. `forTenant` decides whose: the
  * question can't. Only the evaluation gives `least`, to see what is below the
@@ -120,6 +131,7 @@ export async function searchPolicies(forTenant: ForCaller, embedder: Embedder, q
 	return forTenant(async (db) => {
 		const models = await db.companyQuery<{ model: string }>(POLICY_MODELS_SQL);
 		sameModelOnly(embedder, models);
+		await db.catalogQuery(INDEX_SETTINGS_SQL);
 		const nearest = await db.companyQuery<Passage>(PASSAGES_SQL, [vector, embedder.model]);
 		return { passages: similarEnough(nearest, least ?? measured.passage), anyPolicies: models.length > 0 };
 	});

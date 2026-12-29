@@ -17,6 +17,7 @@ function database(models: Record<string, unknown>[], similarities: number[] = []
 			queries.push({ sql, params });
 			return sql.includes("<=>") ? similarities.map((similarity) => ({ similarity })) : models;
 		},
+		catalogQuery: async () => [],
 	} as unknown as TenantDb;
 	const forTenant: ForCaller = (run) => run(db);
 	return { queries, forTenant };

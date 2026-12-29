@@ -1,0 +1,25 @@
+-- A VECTOR INDEX for the policy search, for the day one company has thousands of
+-- rules. Today it isn't used, and that is right: a company here has 12.
+--
+-- Without it, a search compares the question with every rule of the company. That
+-- is always exact, and takes about 8 ms per 1,000 rules (measured with 100 to
+-- 10,000 rules on Neon, December 2026). HNSW is a graph that links each rule to
+-- others near it, so a search walks from one to the next and compares only a few
+-- hundred: about 1 ms, also at 10,000 rules. The price is that it can miss one.
+--
+-- Postgres picks the cheaper way for each search, and EXPLAIN shows which. In a
+-- table of 13,000 rules, companies with up to 1,440 still got the exact search, and
+-- the one with 10,000 got the index. So it starts to matter at several thousand
+-- rules in one company, not in all of them together.
+--
+-- The index knows nothing of companies. src/search/search.ts has two settings that
+-- keep it from hiding a company's rules behind another's.
+--
+-- vector_cosine_ops belongs to the <=> in the search. With another operator, the
+-- index would never be used. m = 16 and ef_construction = 64 are the defaults.
+--
+-- It costs about 8 MB per 1,000 rules, more than the rules and their embeddings
+-- (6 MB). Building it blocks writes to the table: seconds for 10,000 rules. On a
+-- big live table, build it CONCURRENTLY instead, outside a transaction.
+
+CREATE INDEX policy_passages_embedding_idx ON public.policy_passages USING hnsw (embedding vector_cosine_ops);

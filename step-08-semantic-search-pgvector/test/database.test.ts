@@ -4,8 +4,10 @@ import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
-import { DIMENSIONS, TEST_MODEL, toVector } from "../src/search/embeddings.ts";
+import type { ForCaller } from "../src/db/client.ts";
+import { chooseEmbedder, DIMENSIONS, TEST_MODEL, toVector } from "../src/search/embeddings.ts";
 import { type EmbeddedPolicy, replacePolicy } from "../src/search/policy-documents.ts";
+import { searchPolicies } from "../src/search/search.ts";
 import { addPolicy, asOwner, forShared } from "./companies.ts";
 
 // These run against this test run's own Neon branch (test/global-setup.ts),
@@ -389,6 +391,52 @@ describe("policies and product descriptions (0012)", () => {
 			await addPolicy(client, "org-b", "only-b", ["1. One rule."]);
 			await expect(client.query(sql)).rejects.toThrow(message);
 		});
+	});
+});
+
+describe("the vector index (0013)", () => {
+	const question = "Can opened goods be returned?";
+	const embedder = chooseEmbedder("test", () => Promise.reject(new Error("not used")));
+
+	/** Postgres would read three rules one by one. This leaves it only the index, as in a table with far more of them. */
+	const throughIndex = (orgId: string, seen: { plan?: string } = {}): ForCaller => (run, options) =>
+		forShared(
+			{ orgId },
+			(db) =>
+				run({
+					...db,
+					companyQuery: async (sql, params = []) => {
+						if (!sql.includes("<=>")) return db.companyQuery(sql, params);
+						await db.catalogQuery("SELECT set_config('enable_sort', 'off', true), set_config('enable_seqscan', 'off', true), set_config('enable_bitmapscan', 'off', true)");
+						seen.plan = JSON.stringify(await db.companyQuery(`EXPLAIN ${sql}`, params));
+						return db.companyQuery(sql, params);
+					},
+				}),
+			options,
+		);
+
+	it("never hides a small company's rules behind a bigger one's", { timeout: 90_000 }, async () => {
+		await asOwner(async (client) => {
+			await addPolicy(client, "org-few", "returns", ["1. Opened goods can't come back.", "2. Unopened goods can be returned.", "3. The customer pays for returned goods."]);
+			await addPolicy(client, "org-crowd", "returns", [`1. ${question}`]);
+			// 300 more rules, every one nearer to the question than any of the small company's.
+			await client.query(
+				`INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding, embedding_model)
+				 SELECT org_id, document_id, 1 + g, content, embedding + (SELECT array_agg(CASE WHEN i = g THEN 0.01 ELSE 0 END ORDER BY i) FROM generate_series(1, 1024) AS i)::real[]::vector, embedding_model
+				   FROM public.policy_passages, generate_series(1, 300) AS g WHERE org_id = 'org-crowd'`,
+			);
+		});
+		const lines = async (forTenant: ForCaller) => (await searchPolicies(forTenant, embedder, question)).passages.map((p) => p.line);
+		const seen: { plan?: string } = {};
+		const found = await lines(throughIndex("org-few", seen));
+		expect(seen.plan).toContain("policy_passages_embedding_idx");
+		expect(found).toEqual(await lines((run) => forShared({ orgId: "org-few" }, run)));
+		expect(found).toHaveLength(3);
+
+		// What it would be without the settings: the crowd fills the index's 40 places, and the search abstains.
+		const forgetful: ForCaller = (run, options) =>
+			throughIndex("org-few")((db) => run({ ...db, catalogQuery: (sql, params) => (sql.includes("hnsw.iterative_scan") ? Promise.resolve([]) : db.catalogQuery(sql, params)) }), options);
+		expect(await lines(forgetful)).toEqual([]);
 	});
 });
 

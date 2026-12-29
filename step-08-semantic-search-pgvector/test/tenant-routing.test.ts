@@ -2,7 +2,7 @@
 import { env, withEnv } from "cloudflare:workers";
 import type { Client } from "pg";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { type Migration, runMigrations } from "../db/migrate.ts";
+import { type Migration, orderMigrations, runMigrations } from "../db/migrate.ts";
 import { migrateAll } from "../db/migrate-all.ts";
 import { type FindCompany, findCompanyWith } from "../db/real-company.ts";
 import { type CompanyToEmbed, embedCompanies, type EmbeddedCompany } from "../db/embed-company.ts";
@@ -374,7 +374,7 @@ describe("every tenant database", () => {
 		expect(result).toMatchObject({ done: [], failed: { name: "shared", reason: expect.stringContaining("9999_broken.sql") }, notStarted: ["enterprise"] });
 		for (const database of ["shared", "enterprise"] as const) {
 			const { rows } = await asOwner((client) => client.query("SELECT to_regclass('public.half_done') AS t, max(name) AS last FROM public.schema_migrations"), database);
-			expect(rows, database).toEqual([{ t: null, last: "0012_policy_passages.sql" }]);
+			expect(rows, database).toEqual([{ t: null, last: orderMigrations(MIGRATIONS).at(-1)?.name }]);
 		}
 	});
 });

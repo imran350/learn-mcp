@@ -17,4 +17,4 @@ export const PAGE_HTML: Record<WidgetName, string> = {
  * A page's ui:// address. It holds a hash of the page, because apps may keep a
  * page for as long as its address stays the same: a changed page gets a new one.
  */
-export const pageUri = (name: WidgetName): string => `ui://stockroom/${name}.${versions[name]}.html`;
+export const pageUri = (name: WidgetName, version: string = versions[name]): string => `ui://stockroom/${name}.${version}.html`;

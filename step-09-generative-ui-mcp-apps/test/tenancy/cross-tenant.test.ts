@@ -6,6 +6,8 @@ import { TOOL_NAMES, type ToolName } from "../../src/call-log.ts";
 import { forTenant, type TenantDb, type TenantOptions } from "../../src/db/client.ts";
 import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
 import { tenantKey } from "../../src/tenant/names.ts";
+import { WIDGETS } from "../../src/widgets/names.ts";
+import { PAGE_HTML, pageUri } from "../../src/widgets/pages.ts";
 import { embeddingsOf, returnsOf } from "../companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims, EMPTY_CACHE, openBrowser, refresh, type ToolResult } from "../helpers.ts";
 import { partOfTest, undoBeforeNextTest } from "../on-its-own.ts";
@@ -446,36 +448,80 @@ describe.each([
 		tried("cache keys", TOOL_NAMES.length + 2 + crafted.length + 1);
 	});
 
-	// This server has none. When a step adds one, this fails: give it attacks here
-	// first, as the tools have.
-	attempt("through resources and prompts: there are none, and no guessed address works", async () => {
+	// The only resources are the widget pages, the same for everyone. A resource that
+	// isn't one of them fails the first check: give it attacks of its own here first.
+	attempt("through the widget pages: they are the same for everyone and hold nobody's data", async () => {
+		const ask = async (who: Connection, method: string, params: Record<string, unknown> = {}) => {
+			const response = await callMcp(who.token, 1, method, params);
+			expect(response.status, method).toBe(200);
+			return (await response.json()) as { result: Record<string, unknown> };
+		};
+		const { result: listed } = await ask(attacker.admin, "resources/list");
+		expect((listed.resources as { uri: string }[]).map((r) => r.uri).sort()).toEqual(WIDGETS.map((name) => pageUri(name)).sort());
+		const { result: templates } = await ask(attacker.admin, "resources/templates/list");
+		expect((templates.resourceTemplates as { uriTemplate: string }[]).map((t) => t.uriTemplate).sort()).toEqual(WIDGETS.map((name) => pageUri(name, "{version}")).sort());
+
+		const addresses = WIDGETS.flatMap((name) => [pageUri(name), pageUri(name, "0123456789ab")]);
+		const requests: [method: string, params: Record<string, unknown>][] = [["resources/list", {}], ["resources/templates/list", {}], ...addresses.map((uri): [string, Record<string, unknown>] => ["resources/read", { uri }])];
+		for (const [method, params] of requests) {
+			const [mine, theirs] = [await ask(attacker.admin, method, params), await ask(victim.admin, method, params)];
+			expect(mine, `${method} ${text(params)}`).toEqual(theirs);
+			for (const company of [attacker, victim]) expect(secretsIn(text(mine), company)).toEqual([]);
+			if (method === "resources/read") expect(WIDGETS.map((name) => PAGE_HTML[name])).toContain((mine.result.contents as { text: string }[])[0]?.text);
+		}
+		tried("widget pages", requests.length);
+	});
+
+	attempt("through guessed resource addresses and prompts: none works, and a real name gets the same answer as a made-up one", async () => {
 		const { orgId, userId } = victim.admin;
-		const requests: [method: string, params: Record<string, unknown>][] = [
-			["resources/list", {}],
-			["resources/templates/list", {}],
+		const ask = async (method: string, params: Record<string, unknown>) => {
+			const body = (await (await callMcp(attacker.admin.token, 1, method, params)).json()) as { result?: unknown; error?: { code: number } };
+			expect(body.result, `${method} ${text(params)}`).toBeUndefined();
+			return body;
+		};
+
+		const addresses = (who: { orgId: string; userId: string; own: string; copy: string }) => [
+			`note://${who.orgId}/1`,
+			`notes://${who.userId}/${who.copy}`,
+			`stockroom://companies/${who.orgId}/settings`,
+			`stockroom://orders/${who.copy}-1`,
+			`ui://orders/${who.own}-1`,
+			`skill://${who.orgId}/SKILL.md`,
+			`org:${who.orgId}:settings`,
+			// The pages' own addresses, with the victim where a page or its version goes.
+			pageUri("orders-table", who.orgId),
+			pageUri("orders-table", who.copy),
+			`${pageUri("orders-table")}?company=${who.orgId}`,
+			`ui://${who.orgId}/orders-table.0123456789ab.html`,
+			`ui://stockroom/${who.orgId}.0123456789ab.html`,
+		];
+		const letters = (value: string) => value.replace(/\w/g, "x");
+		const madeUp = addresses({ orgId: letters(orgId), userId: letters(userId), own: letters(victim.own), copy: letters(victim.copy) });
+		const guesses = addresses({ orgId, userId, own: victim.own, copy: victim.copy }).map((real, i) => ({ real, madeUp: madeUp[i] ?? "" }));
+		await each(guesses, async (guess) => {
+			// "Not found" repeats the address that was asked for. Anything else in the answer would be news.
+			const answer = async (uri: string) => {
+				const body = await ask("resources/read", { uri });
+				expect(body.error?.code, uri).toBe(-32_602);
+				return text(body).replaceAll(uri, "ADDRESS");
+			};
+			const forReal = await answer(guess.real);
+			expect(forReal, guess.real).toBe(await answer(guess.madeUp));
+			expect(secretsIn(forReal, victim), guess.real).toEqual([]);
+		});
+
+		// "Method not found": the server doesn't have these at all.
+		const missing: [method: string, params: Record<string, unknown>][] = [
 			["prompts/list", {}],
-			...[
-				`note://${orgId}/1`,
-				"note:///1",
-				`notes://${userId}/${victim.copy}`,
-				`stockroom://companies/${orgId}/settings`,
-				`stockroom://orders/${victim.copy}-1`,
-				`ui://orders/${victim.own}-1`,
-				`skill://${orgId}/SKILL.md`,
-				settingsKey(victim),
-			].map((uri): [string, Record<string, unknown>] => ["resources/read", { uri }]),
 			...["orders", "notes", orgId].map((name): [string, Record<string, unknown>] => ["prompts/get", { name, arguments: { companyId: orgId } }]),
 			["completion/complete", { ref: { type: "ref/resource", uri: "note://{orgId}/{id}" }, argument: { name: "orgId", value: orgId.slice(0, 2) } }],
 		];
-		await each(requests, async ([method, params]) => {
-			const what = `${method} ${text(params)}`;
-			const body = (await (await callMcp(attacker.admin.token, 1, method, params)).json()) as { result?: unknown; error?: { code: number } };
-			expect(body.result, what).toBeUndefined();
-			// "Method not found": the server doesn't have the feature at all.
-			expect(body.error?.code, what).toBe(-32_601);
-			expect(secretsIn(text(body), victim), what).toEqual([]);
+		await each(missing, async ([method, params]) => {
+			const body = await ask(method, params);
+			expect(body.error?.code, method).toBe(-32_601);
+			expect(secretsIn(text(body), victim), method).toEqual([]);
 		});
-		tried("resources and prompts", requests.length);
+		tried("guessed addresses and prompts", guesses.length + missing.length);
 	});
 
 	/** Tries to choose the victim on the picker, then puts it in the session anyway, as if the picker had let it through. */
@@ -560,6 +606,8 @@ describe.each([
 				...TOOL_NAMES.map((name): [string, Record<string, unknown>] => ["tools/call", { name, arguments: VALID[name] }]),
 				["tools/list", {}],
 				["resources/list", {}],
+				// The page holds nothing, but someone who was removed gets nothing at all.
+				["resources/read", { uri: pageUri("orders-table") }],
 				["prompts/list", {}],
 			];
 			for (const [method, params] of requests) {

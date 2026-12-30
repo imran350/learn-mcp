@@ -3,6 +3,8 @@ import { z } from "zod";
 import { MAX_PAGE_BYTES, pageProblems } from "../../scripts/widget-page.ts";
 import { WIDGETS } from "../../src/widgets/names.ts";
 import { PAGE_HTML, pageUri } from "../../src/widgets/pages.ts";
+import { endOf, position, ROWS } from "../../widgets/orders-table/paging.ts";
+import { formats } from "../../widgets/shared/format.ts";
 import { readResult } from "../../widgets/shared/read-result.ts";
 
 // The built pages, exactly as the Worker holds them, and the rules they must meet.
@@ -50,6 +52,40 @@ describe("pageProblems", () => {
 	it("refuses a page that is too large, or isn't a page", () => {
 		expect(pageProblems(page(`<script>${"x".repeat(MAX_PAGE_BYTES)}</script>`))).toEqual([expect.stringContaining("the most is")]);
 		expect(pageProblems("<div>hello</div>")).toEqual([expect.stringContaining("doctype")]);
+	});
+});
+
+describe("paging through the orders table", () => {
+	it("walks over every loaded row once, whatever number the model asked for", () => {
+		for (const loaded of [1, 5, 10, 15, 20, 47]) {
+			const seen: number[] = [];
+			for (let start = 0; start < loaded; start = endOf(start, loaded)) {
+				for (let row = start; row < endOf(start, loaded); row++) seen.push(row);
+				expect(endOf(start, loaded) - start).toBeLessThanOrEqual(ROWS);
+			}
+			expect(seen).toEqual(Array.from({ length: loaded }, (_, row) => row));
+		}
+	});
+
+	it("says which rows these are, unless it can't know", () => {
+		expect(position(0, 10, 27, false)).toBe("1–10 of 27");
+		expect(position(20, 27, 27, false)).toBe("21–27 of 27");
+		expect(position(0, 10, 27, true)).toBe("10 of 27 orders");
+	});
+});
+
+describe("formats", () => {
+	it("writes amounts and days as the user's app does, and without a currency", () => {
+		const [us, german] = [formats("en-US"), formats("de-DE")];
+		expect(us.amount(2_902_350)).toBe("2,902,350.00");
+		expect(german.amount(1234.5)).toBe("1.234,50");
+		expect(us.day("2026-12-28")).toBe("Dec 28, 2026");
+	});
+
+	it("copes with a locale or a day it doesn't know", () => {
+		for (const locale of [undefined, "", "not a locale", "xx-invalid-locale-name"]) expect(formats(locale).amount(5)).toMatch(/5/);
+		expect(formats("en-US").day("soon")).toBe("soon");
+		expect(formats("en-US").day("2026-13-45")).toBe("2026-13-45");
 	});
 });
 

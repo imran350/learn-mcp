@@ -7,6 +7,8 @@ export interface ToolView<T> {
 	/** The connection to the app that shows this page. Null until it is ready. */
 	app: App | null;
 	view: View<T>;
+	/** What the tool was asked for. Empty until the app says so. */
+	input: Record<string, unknown>;
 	/** What the app says about itself, such as its theme and safe areas. Every field may be missing. */
 	context: McpUiHostContext;
 }
@@ -17,6 +19,7 @@ export interface ToolView<T> {
  */
 export function useToolView<T>(name: string, schema: z.ZodType<T>): ToolView<T> {
 	const [view, setView] = useState<View<T>>({ state: "loading" });
+	const [input, setInput] = useState<Record<string, unknown>>({});
 	const [changes, setChanges] = useState<McpUiHostContext>({});
 
 	const { app, error } = useApp({
@@ -24,6 +27,7 @@ export function useToolView<T>(name: string, schema: z.ZodType<T>): ToolView<T> 
 		capabilities: {},
 		// Set before connecting, because the result may arrive right after it.
 		onAppCreated: (created) => {
+			created.addEventListener("toolinput", (call) => setInput(call.arguments ?? {}));
 			created.addEventListener("toolresult", (result) => setView(readResult(schema, result)));
 			created.addEventListener("toolcancelled", () => setView({ state: "cancelled" }));
 			created.addEventListener("hostcontextchanged", (changed) => setChanges((before) => ({ ...before, ...changed })));
@@ -33,5 +37,5 @@ export function useToolView<T>(name: string, schema: z.ZodType<T>): ToolView<T> 
 	// The app's colours, fonts and light or dark theme. styles.css has our own for an app that sends none.
 	useHostStyles(app, first);
 
-	return { app, view: error ? { state: "failed" } : view, context: { ...first, ...changes } };
+	return { app, view: error ? { state: "failed" } : view, input, context: { ...first, ...changes } };
 }

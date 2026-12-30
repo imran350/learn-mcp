@@ -18,6 +18,7 @@ import { registerRemoveMember } from "./tools/remove-member.ts";
 import { registerSearchSalesPolicy } from "./tools/search-sales-policy.ts";
 import { registerUpdateCompanySettings } from "./tools/update-company-settings.ts";
 import { registerWhoAmI } from "./tools/who-am-i.ts";
+import { registerWidgets } from "./widgets/register.ts";
 
 /**
  * Builds a brand-new MCP server for ONE request.
@@ -30,7 +31,8 @@ import { registerWhoAmI } from "./tools/who-am-i.ts";
  * `tenant` is the tenant context: the user, the company chosen when they
  * connected (from the verified token), and their role and tier, looked up for
  * this request. Tools get `ctx`, the same without the tier, from here and never
- * from their own arguments, and any resource or prompt added later must too.
+ * from their own arguments, and any prompt or resource with company data must too.
+ * The widget pages have none, so registerWidgets doesn't get it.
  * `run` is what each tool does its work in, so every call is logged the same way.
  *
  * The sales tools reach Neon only through ctx.forTenant(), which picks the
@@ -41,7 +43,7 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	const run = toolRunner(ctx, ran);
 	const server = new McpServer({
 		name: "learn-mcp-step-09",
-		version: "0.8.0",
+		version: "0.9.0",
 	});
 
 	// Identity from the verified token and D1, never from the model.
@@ -69,6 +71,9 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	registerFindProducts(server, ctx, run);
 	// Admin-only, like the four above.
 	registerAddPolicyDocument(server, ctx, run);
+
+	// The pages that some of the tools above open in the chat.
+	registerWidgets(server);
 
 	return server;
 }

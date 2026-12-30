@@ -13,7 +13,7 @@ import { SAMPLES } from "./samples.ts";
  * It can't show what a real app does differently, so test there too.
  */
 
-const STATES = ["full", "empty", "loading", "failed", "cancelled", "wrong shape"] as const;
+const STATES = ["full", "started at a later page", "empty", "loading", "failed", "cancelled", "wrong shape", "calls fail"] as const;
 
 const PAGES = import.meta.glob<string>("../../dist/widgets/*.html", { query: "?raw", import: "default", eager: true });
 
@@ -44,7 +44,7 @@ const say = (what: string, details?: unknown) => {
 
 function resultFor(widget: WidgetName, state: string): CallToolResult | undefined {
 	const sample = SAMPLES[widget];
-	if (state === "full") return sample.full;
+	if (["full", "started at a later page", "calls fail"].includes(state)) return sample.full;
 	if (state === "empty") return sample.empty;
 	if (state === "failed") return { isError: true, content: [{ type: "text", text: "The tool could not reach the database." }] };
 	if (state === "wrong shape") return { content: [{ type: "text", text: "An older answer." }], structuredContent: { rows: [] } };
@@ -83,13 +83,16 @@ async function show(): Promise<void> {
 	};
 	current.oninitialized = async () => {
 		say("connected", current.getAppVersion());
-		await current.sendToolInput({ arguments: SAMPLES[widget].input });
+		await current.sendToolInput({ arguments: state === "started at a later page" ? SAMPLES[widget].laterInput : SAMPLES[widget].input });
 		const result = resultFor(widget, state);
 		if (result) await current.sendToolResult(result);
 		if (state === "cancelled") await current.sendToolCancelled({ reason: "The user stopped it." });
 	};
 	current.oncalltool = async ({ name, arguments: args = {} }) => {
 		say(`calls ${name}`, args);
+		// Long enough to see what the widget shows meanwhile.
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		if (state === "calls fail") return resultFor(widget, "failed") as CallToolResult;
 		return SAMPLES[widget].onCall(name, args);
 	};
 	current.onupdatemodelcontext = async (update) => {

@@ -1,8 +1,11 @@
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { decodeCursor, encodeCursor, listOrders, type OrderFilters } from "../db/orders.ts";
+import { pageUri } from "../widgets/pages.ts";
 import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
+import { orderListSchema } from "./results.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
 const nameFilter = z.string().trim().min(1).max(80).optional();
@@ -23,22 +26,6 @@ const inputSchema = z
 	})
 	.strict();
 
-const outputSchema = z.object({
-	orders: z.array(
-		z.object({
-			orderNo: z.string(),
-			orderDate: z.string(),
-			customer: z.string(),
-			city: z.string(),
-			lines: z.number().int().describe("How many different products are on the order."),
-			total: z.number().describe("The whole order's value. No currency is recorded."),
-		}),
-	),
-	nextCursor: z.string().nullable().describe("Pass this as cursor for the next page. Null means this is the last page."),
-	matchingOrders: z.number().int().describe("Orders that match the filters, on all pages."),
-	matchingTotal: z.number().describe("The value of all those orders."),
-});
-
 /** Which filters apply: the cursor's own, unless the call repeats them differently. */
 function filtersFor(asked: OrderFilters, fromCursor?: OrderFilters): OrderFilters | "changed" {
 	if (!fromCursor) return asked;
@@ -48,15 +35,18 @@ function filtersFor(asked: OrderFilters, fromCursor?: OrderFilters): OrderFilter
 
 /** One page of orders, newest first. Only headers and totals, to stay small. */
 export function registerListOrders(server: McpServer, ctx: ToolContext, run: RunTool): void {
-	server.registerTool(
+	registerAppTool(
+		server,
 		"list_orders",
 		{
 			title: "List orders",
 			description:
-				"List the user's company's individual orders, newest first, with the date, customer, city, number of lines and total of each. Use it to find or browse orders, optionally by period, customer or product. Every page also gives the number and value of all matching orders, so don't fetch more pages just to count or add up. Get another page only when the user needs more orders. For totals by month, product or customer use get_sales_summary.",
+				"List the user's company's individual orders, newest first, with the date, customer, city, number of lines and total of each. Use it to find or browse orders, optionally by period, customer or product. Every page also gives the number and value of all matching orders, so don't fetch more pages just to count or add up. Get another page only when the user needs more orders. Some apps also show the orders as a table the user can page through; there, say what stands out instead of repeating every row. For totals by month, product or customer use get_sales_summary.",
 			inputSchema,
-			outputSchema,
+			outputSchema: orderListSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			// The page that shows the result. An app without screens ignores this and uses the text.
+			_meta: { ui: { resourceUri: pageUri("orders-table") } },
 		},
 		async ({ limit, cursor, ...asked }) =>
 			run(

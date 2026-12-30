@@ -9,7 +9,7 @@ Defence video: [add the link here]
 
 The model picks a widget by picking its tool, and it reads only the tool descriptions. So each of the three descriptions now begins with what the user will see (a table, a chart or a form), says which requests it is for, and names the tool for the other requests.
 
-These prompts still have to be tested in Claude and ChatGPT after the next deploy. Before testing, refresh the connector in both apps, because an app can keep the old descriptions. Use a new chat for each prompt. The figures are the sample sales of both live companies, before any test order is saved.
+These descriptions were deployed on 30 December 2026, and the prompts still have to be tested in Claude and ChatGPT. Before testing, refresh the connector in both apps, because an app can keep the old descriptions. Use a new chat for each prompt. The figures are the sample sales of both live companies, before any test order is saved.
 
 | | Prompt | Should call | Should show |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ The model is now told this in four places: the description of `list_orders`, the
 
 ## Live test checklist
 
-For the version with all three widgets. Claude is signed in as Company A and ChatGPT as Company B. Both start with 125 orders worth 2,902,350.
+For the version with all three widgets, deployed on 30 December 2026. Claude is signed in as Company A and ChatGPT as Company B. Both start with 125 orders worth 2,902,350.
 
 **First, make sure each app has the new version**
 
@@ -120,6 +120,6 @@ The table renders in both apps, with 125 orders worth 2,902,350.00 and the newes
 | Only the orders from Al-Noor | Right: it gave 15 orders | Wrong: it gave only SO-2026-0080, dated Aug 24. The real date is Aug 27 |
 | The discount for a new customer | Right: 15% | Right: 10% |
 
-- **ChatGPT seems to filter the rows on screen.** For Al-Noor it didn't seem to call `list_orders` with the customer filter, so it missed orders and gave a wrong date. Since instruction 6 the server tells the model to call the tool again for a customer, a product or a period (see the Al-Noor test above). That still has to be deployed and tested in ChatGPT.
+- **ChatGPT seems to filter the rows on screen.** For Al-Noor it didn't seem to call `list_orders` with the customer filter, so it missed orders and gave a wrong date. Since instruction 6 the server tells the model to call the tool again for a customer, a product or a period (see the Al-Noor test above). That was deployed on 30 December 2026 and still has to be tested in ChatGPT.
 - **ChatGPT repeats the table.** It writes the orders out again as text under the widget.
 - **The Next button** was cut off at the bottom of my first ChatGPT screenshot. In `chatgpt.png` it is fully visible.

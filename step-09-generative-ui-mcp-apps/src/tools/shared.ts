@@ -27,6 +27,14 @@ export function orderDateProblem(orderDate?: string): string | undefined {
 	return `orderDate must be between ${earliest} and ${latest}. Nothing was saved. Check the date with the user.`;
 }
 
+/**
+ * Said wherever the model sees some of the orders but not all: in list_orders'
+ * answer, and by the table after the user pages through it. Without it a model may
+ * pick one customer's orders out of these rows, and miss the ones that aren't here.
+ */
+export const ONLY_PART =
+	"These are only part of the matching orders. For one customer's orders, or a product's or a period's, call list_orders with that filter instead of picking from these rows.";
+
 /** A text to search by meaning. Short: a long one blurs several questions into one meaning. */
 export const meaningInput = z.string().trim().min(1).max(500);
 export const similarityOutput = z.number().describe("How close in meaning, up to 1. For comparing these results with each other: it isn't a chance of being right.");

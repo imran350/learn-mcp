@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { MAX_PAGE_BYTES, pageProblems } from "../../scripts/widget-page.ts";
+import { ONLY_PART } from "../../src/tools/shared.ts";
 import { WIDGETS } from "../../src/widgets/names.ts";
 import { PAGE_HTML, pageUri } from "../../src/widgets/pages.ts";
-import { endOf, position, ROWS } from "../../widgets/orders-table/paging.ts";
+import { endOf, onScreen, position, ROWS } from "../../widgets/orders-table/paging.ts";
 import { formats } from "../../widgets/shared/format.ts";
 import { readResult } from "../../widgets/shared/read-result.ts";
 
@@ -71,6 +72,17 @@ describe("paging through the orders table", () => {
 		expect(position(0, 10, 27, false)).toBe("1–10 of 27");
 		expect(position(20, 27, 27, false)).toBe("21–27 of 27");
 		expect(position(0, 10, 27, true)).toBe("10 of 27 orders");
+	});
+
+	it("tells the model which rows are on screen, and that there are others", () => {
+		const orders = Array.from({ length: 27 }, (_, i) => ({ orderNo: `SO-${i + 1}`, orderDate: "2026-08-27", customer: "Al-Noor Traders", city: "Islamabad", lines: 1, total: 100 }));
+		const lines = (start: number) => onScreen(orders, start, 125).split("\n");
+		const last = lines(20);
+		expect(last[0]).toBe("The user now sees 7 of 125 matching orders in the table:");
+		expect(last.slice(2, -1).map((row) => row.split(" | ")[0])).toEqual(["SO-21", "SO-22", "SO-23", "SO-24", "SO-25", "SO-26", "SO-27"]);
+		expect(last[2]).toBe("SO-21 | 2026-08-27 | Al-Noor Traders | Islamabad | 1 | 100");
+		expect(last.at(-1)).toBe(ONLY_PART);
+		expect(lines(10)).toHaveLength(ROWS + 3);
 	});
 });
 

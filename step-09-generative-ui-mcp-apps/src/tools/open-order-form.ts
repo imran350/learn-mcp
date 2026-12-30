@@ -39,7 +39,7 @@ export function registerOpenOrderForm(server: McpServer, ctx: ToolContext, run: 
 		{
 			title: "Open the order form",
 			description:
-				"Open a form in the chat where the user chooses the customer, products and quantities of a new sales order, sees the total, and saves it themselves. Use it when the user wants to record an order and hasn't given every detail, or asks for a form. Pass on whatever they already said: it is filled in for them. The form saves the order, so don't call create_order for the same order. If the user already gave every detail, call create_order instead. This only opens the form and saves nothing.",
+				"Open a form in the chat for recording a new sales order: the user chooses the customer, products and quantities, sees the total, and saves it there. Use it when the user wants to record, add or place an order but hasn't said the customer and every product and quantity, or asks for a form. Open it right away instead of asking for the missing details first, and pass on whatever they already said: it is filled in for them. If they gave every detail, call create_order instead. This only opens the form and saves nothing. The form saves the order itself, so don't call create_order for the same order.",
 			inputSchema,
 			outputSchema: orderFormSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

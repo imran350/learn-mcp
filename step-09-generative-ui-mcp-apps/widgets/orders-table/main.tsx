@@ -1,14 +1,13 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import { useState } from "react";
 import { type OrderList, orderListSchema } from "../../src/tools/results.ts";
-import { asTable } from "../../src/tools/shared.ts";
 import { formats } from "../shared/format.ts";
 import { Frame, Notice } from "../shared/frame.tsx";
 import { mount } from "../shared/mount.tsx";
 import { readResult } from "../shared/read-result.ts";
 import { tellModel } from "../shared/tell-model.ts";
 import { useToolView } from "../shared/use-tool-view.ts";
-import { endOf, FETCH, position, ROWS } from "./paging.ts";
+import { endOf, FETCH, onScreen, position, ROWS } from "./paging.ts";
 
 /** Asks the server for the orders after these, through the app. Undefined when that didn't work. */
 async function loadMore(app: App, cursor: string): Promise<OrderList | undefined> {
@@ -35,8 +34,7 @@ function Orders({ app, first, fromCursor, locale }: { app: App; first: OrderList
 
 	const show = (from: number, rows: OrderList["orders"]) => {
 		setStart(from);
-		// So that "what about the third one?" works.
-		tellModel(app, `The orders table now shows these orders:\n${asTable(rows.slice(from, endOf(from, rows.length)))}`);
+		tellModel(app, onScreen(rows, from, matchingOrders));
 	};
 	const next = async () => {
 		if (loading || !hasNext) return;

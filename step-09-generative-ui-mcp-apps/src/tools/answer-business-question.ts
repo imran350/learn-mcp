@@ -35,7 +35,7 @@ export function registerAnswerBusinessQuestion(server: McpServer, ctx: ToolConte
 		{
 			title: "Answer a sales question",
 			description:
-				"Get real figures from the user's company's sales: revenue by category or city, slow products, quiet customers, order sizes, price changes and more. Use this for a sales question the other tools don't cover, and never estimate these numbers yourself. For totals by month, product or customer prefer get_sales_summary, and to see individual orders use list_orders. Pick the closest question, and set from and to when the user names a period (for 'last month', work out its first and last day). For a comparison between two periods, call it once for each. If no question fits, tell the user which ones are available instead of guessing. The company is always the one the user signed in to.",
+				"Get real figures, as text, from the user's company's sales: revenue by category or city, slow products, quiet customers, order sizes, price changes and more. Use this for a sales question the other tools don't cover, and never estimate these numbers yourself. For totals by month, product or customer use get_sales_summary, which draws a chart, and to see orders use list_orders, which shows a table. Pick the closest question, and set from and to when the user names a period (for 'last month', work out its first and last day). For a comparison between two periods, call it once for each. If no question fits, tell the user which ones are available instead of guessing. The company is always the one the user signed in to.",
 			inputSchema,
 			outputSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

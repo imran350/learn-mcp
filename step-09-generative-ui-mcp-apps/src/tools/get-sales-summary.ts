@@ -25,7 +25,7 @@ export function registerGetSalesSummary(server: McpServer, ctx: ToolContext, run
 		{
 			title: "Summarize sales",
 			description:
-				"Add up the user's company's sales by month, product or customer for any period, with the overall number of orders and revenue. Use this for totals, trends, and best-selling products or customers, and never estimate or add these up yourself. To compare two periods, call it once for each. Some apps also show the answer as a chart with every number; there, say what stands out instead of repeating them all. To see individual orders use list_orders. For anything else, such as categories, cities, slow products, quiet customers or price changes, use answer_business_question.",
+				"Show the user's company's sales totals as a chart, by month, by product or by customer, for any period, with the overall number of orders and revenue. Use it whenever the user asks how sales are going, for totals, a trend, the best-selling products or the best customers, or for a chart or graph. Never estimate these numbers or add them up from orders yourself. To compare two periods, call it once for each. Where the app draws the chart, it shows every number too: say what stands out, and don't repeat them all. To see the orders themselves use list_orders, which shows a table. For anything else, such as categories, cities, slow products, quiet customers or price changes, use answer_business_question.",
 			inputSchema,
 			outputSchema: salesSummarySchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

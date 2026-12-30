@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
 import { type Cursor, decodeCursor, encodeCursor } from "../src/db/orders.ts";
+import { ONLY_PART } from "../src/tools/shared.ts";
 import { asOwner, B, threeCompanies } from "./companies.ts";
 import { callTool, connect, type Connection, connectNewUser, type ToolResult } from "./helpers.ts";
 import { undoBeforeNextTest } from "./on-its-own.ts";
@@ -45,6 +46,12 @@ const SECOND: Order = { orderNo: `${B}-2`, orderDate: "2026-04-15", customer: `$
 describe("list_orders", () => {
 	it("lists company B's two orders, newest first, with their totals", SLOW, async () => {
 		expect(await list(b)).toEqual({ orders: [SECOND, FIRST], nextCursor: null, matchingOrders: 2, matchingTotal: 3300 });
+	});
+
+	it("says beside the rows when they are only part of the list, so a model asks again instead of picking from them", SLOW, async () => {
+		const say = async (args: Args) => (await callTool(b.token, "list_orders", args)).content[0]?.text;
+		expect(await say({ limit: 1 })).toContain(ONLY_PART);
+		expect(await say({})).not.toContain(ONLY_PART);
 	});
 
 	it("pages through every order once, newest first, and stops", SLOW, async () => {

@@ -6,7 +6,7 @@ import { pageUri } from "../widgets/pages.ts";
 import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
 import { orderListSchema } from "./results.ts";
-import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
+import { asTable, fromInput, ONLY_PART, periodProblem, toInput } from "./shared.ts";
 
 const nameFilter = z.string().trim().min(1).max(80).optional();
 
@@ -14,8 +14,8 @@ const inputSchema = z
 	.object({
 		from: fromInput,
 		to: toInput,
-		customer: nameFilter.describe("Only orders from customers whose name contains this text, such as 'al-noor'. Capitals don't matter."),
-		product: nameFilter.describe("Only orders with a product whose name contains this text, such as 'shelf'. Capitals don't matter."),
+		customer: nameFilter.describe("Only orders from customers whose name contains this text, such as 'al-noor'. Set it whenever the user asks about one customer's orders. Capitals don't matter."),
+		product: nameFilter.describe("Only orders with a product whose name contains this text, such as 'shelf'. Set it whenever the user asks about one product's orders. Capitals don't matter."),
 		limit: z.number().int().min(1).max(50).default(20).describe("Orders per page."),
 		cursor: z
 			.string()
@@ -41,7 +41,7 @@ export function registerListOrders(server: McpServer, ctx: ToolContext, run: Run
 		{
 			title: "List orders",
 			description:
-				"List the user's company's individual orders, newest first, with the date, customer, city, number of lines and total of each. Use it to find or browse orders, optionally by period, customer or product. Every page also gives the number and value of all matching orders, so don't fetch more pages just to count or add up. Get another page only when the user needs more orders. Some apps also show the orders as a table the user can page through; there, say what stands out instead of repeating every row. For totals by month, product or customer use get_sales_summary.",
+				"Show the user's company's individual orders as a table, newest first, with the date, customer, city, number of products and total of each. Use it whenever the user asks to see, list, find or browse orders, optionally of one customer, product or period. An answer usually holds only part of the list. So when the user then asks for one customer's orders, or a product's or a period's, call this again with that filter, even if some of those orders are already on screen or in an earlier answer: picking them out of those rows misses the rest. Every answer also gives the number and value of all matching orders, so don't fetch more pages just to count or add up. Where the app draws the table, the user can page through it there: say what stands out, and don't write the orders out again. For totals, trends or best sellers use get_sales_summary, which draws a chart.",
 			inputSchema,
 			outputSchema: orderListSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -76,6 +76,8 @@ export function registerListOrders(server: McpServer, ctx: ToolContext, run: Run
 					else if (page.orders.length === 0) text = `No more orders: that was the last of ${page.matchingOrders}.`;
 					else {
 						text = `${page.orders.length} of ${page.matchingOrders} matching orders, worth ${page.matchingTotal} in all, newest first.\n${asTable(page.orders)}`;
+						// Beside the rows as well as in the description, because this is where a model picks from them.
+						if (page.orders.length < page.matchingOrders) text += `\n${ONLY_PART}`;
 						// Clients differ on whether the model sees structuredContent, so the text has the cursor too.
 						text += nextCursor ? `\nFor the next page, call again with cursor: ${nextCursor}` : "\nThis is the last page.";
 					}

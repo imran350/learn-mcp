@@ -47,6 +47,8 @@ const HTML = "text/html;profile=mcp-app";
 
 interface Tool {
 	name: string;
+	description: string;
+	inputSchema: { properties?: Record<string, { description?: string }> };
 	annotations?: { readOnlyHint?: boolean };
 	_meta?: { ui?: { resourceUri?: string; visibility?: string[] } };
 }
@@ -67,6 +69,45 @@ describe("the tools with a widget", () => {
 		const { result: pages } = (await ask("resources/list")) as { result: { resources: { uri: string; mimeType: string }[] } };
 		expect(pages.resources.map((page) => page.uri).sort()).toEqual(WIDGETS.map((name) => pageUri(name)).sort());
 		for (const page of pages.resources) expect(page.mimeType).toBe(HTML);
+	});
+});
+
+// A model picks a widget by picking its tool, and it reads only these words. Whether
+// it then picks well can only be seen in a real chat: NOTES.md has the prompts.
+describe("the words a model chooses a widget by", () => {
+	const describeTools = async () => new Map((await listTools()).map((tool) => [tool.name, tool.description]));
+
+	it("begin with what the tool shows, and send the other requests to the right tool", async () => {
+		const said = await describeTools();
+		const begins = (name: string) => said.get(name)?.split(/[.:]/)[0];
+		expect(begins("list_orders")).toContain("as a table");
+		expect(begins("get_sales_summary")).toContain("as a chart");
+		expect(begins("open_order_form")).toContain("a form in the chat");
+
+		expect(said.get("list_orders")).toContain("use get_sales_summary, which draws a chart");
+		expect(said.get("get_sales_summary")).toContain("use list_orders, which shows a table");
+		expect(said.get("create_order")).toContain("call open_order_form instead");
+		// It can answer some of the chart's questions too, but only as text.
+		expect(said.get("answer_business_question")).toContain("use get_sales_summary, which draws a chart");
+	});
+
+	it("tell it to ask again for one customer's orders, not to pick them from the rows on screen", async () => {
+		const listOrders = (await listTools()).find((tool) => tool.name === "list_orders");
+		expect(listOrders?.description).toContain("when the user then asks for one customer's orders, or a product's or a period's, call this again with that filter");
+		expect(listOrders?.inputSchema.properties?.customer?.description).toContain("Set it whenever the user asks about one customer's orders");
+	});
+
+	it("name only tools that exist and no particular app, and stay short", async () => {
+		const said = await describeTools();
+		for (const [name, description] of said) {
+			for (const [mentioned] of description.matchAll(/\b[a-z]+(?:_[a-z]+)+\b/g)) {
+				// A table in the database, which describe_schema explains.
+				if (mentioned !== "order_items") expect(said.has(mentioned), `${name} mentions ${mentioned}`).toBe(true);
+			}
+			expect(description, name).not.toMatch(/claude|chatgpt|openai|anthropic/i);
+			// Every chat pays for these words, and an app may cut off a long text.
+			expect(description.length, name).toBeLessThanOrEqual(1024);
+		}
 	});
 });
 

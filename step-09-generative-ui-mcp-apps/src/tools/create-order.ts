@@ -43,7 +43,7 @@ export function registerCreateOrder(server: McpServer, ctx: ToolContext, run: Ru
 		{
 			title: "Create an order",
 			description:
-				"Record a new sales order for one of the user's company's existing customers. This saves real data and can't be undone with these tools, so call it only when the user has asked for the order and the customer, products and quantities are clear. If any is missing or a guess, ask first, or open the order form with open_order_form. Prices come from the catalog. It can't change or cancel an order, or add a customer or product. Afterwards, tell the user the order number and total.",
+				"Record a new sales order for one of the user's company's existing customers. This saves real data and can't be undone with these tools, so call it only when the user has asked for the order and the customer, products and quantities are clear. If any is missing or a guess, call open_order_form instead, so the user can fill in the rest. Prices come from the catalog. It can't change or cancel an order, or add a customer or product. Afterwards, tell the user the order number and total.",
 			inputSchema,
 			outputSchema: createdOrderSchema,
 			// Not destructive: it only adds, and never changes or removes a row.

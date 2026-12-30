@@ -9,16 +9,18 @@ import { z } from "zod";
 
 /** list_orders, shown by the orders table. */
 export const orderListSchema = z.object({
-	orders: z.array(
-		z.object({
-			orderNo: z.string(),
-			orderDate: z.string(),
-			customer: z.string(),
-			city: z.string(),
-			lines: z.number().int().describe("How many different products are on the order."),
-			total: z.number().describe("The whole order's value. No currency is recorded."),
-		}),
-	),
+	orders: z
+		.array(
+			z.object({
+				orderNo: z.string(),
+				orderDate: z.string(),
+				customer: z.string(),
+				city: z.string(),
+				lines: z.number().int().describe("How many different products are on the order."),
+				total: z.number().describe("The whole order's value. No currency is recorded."),
+			}),
+		)
+		.describe("This page's orders. matchingOrders says how many there are in all."),
 	nextCursor: z.string().nullable().describe("Pass this as cursor for the next page. Null means this is the last page."),
 	matchingOrders: z.number().int().describe("Orders that match the filters, on all pages."),
 	matchingTotal: z.number().describe("The value of all those orders."),

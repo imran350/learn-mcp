@@ -14,6 +14,7 @@ import { registerInviteMember } from "./tools/invite-member.ts";
 import { registerListCompanyMembers } from "./tools/list-company-members.ts";
 import { registerListMyCompanies } from "./tools/list-my-companies.ts";
 import { registerListOrders } from "./tools/list-orders.ts";
+import { registerOpenOrderForm } from "./tools/open-order-form.ts";
 import { registerRemoveMember } from "./tools/remove-member.ts";
 import { registerSearchSalesPolicy } from "./tools/search-sales-policy.ts";
 import { registerUpdateCompanySettings } from "./tools/update-company-settings.ts";
@@ -64,6 +65,7 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	registerGetSalesSummary(server, ctx, run);
 	registerAnswerBusinessQuestion(server, ctx, run);
 	registerCompareDesigns(server, ctx, run);
+	registerOpenOrderForm(server, ctx, run);
 	registerCreateOrder(server, ctx, run);
 
 	// Search by meaning, in the same database and under the same policies.

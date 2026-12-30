@@ -156,7 +156,8 @@ describe("the log line for a tool call", () => {
 	}, 90_000);
 	afterEach(() => vi.restoreAllMocks());
 
-	it("names the company, user, app, tool and outcome, once per call, for every tool", SLOW, async () => {
+	// One tool after the other, because the log is shared: about four seconds each on a slow connection.
+	it("names the company, user, app, tool and outcome, once per call, for every tool", { timeout: 120_000 }, async () => {
 		for (const tool of TOOL_NAMES) {
 			let reply = "";
 			const { lines, raw } = await logOf(async () => {

@@ -1,4 +1,6 @@
+import orderForm from "../../dist/widgets/order-form.html?raw";
 import ordersTable from "../../dist/widgets/orders-table.html?raw";
+import salesChart from "../../dist/widgets/sales-chart.html?raw";
 import versions from "../../dist/widgets/versions.json";
 import type { WidgetName } from "./names.ts";
 
@@ -10,7 +12,9 @@ import type { WidgetName } from "./names.ts";
  * A page is the same for every company: the data comes later, in a tool's result.
  */
 export const PAGE_HTML: Record<WidgetName, string> = {
+	"order-form": orderForm,
 	"orders-table": ordersTable,
+	"sales-chart": salesChart,
 };
 
 /**

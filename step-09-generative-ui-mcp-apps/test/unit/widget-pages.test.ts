@@ -45,11 +45,24 @@ async function ask(method: string, params: Record<string, unknown> = {}): Promis
 
 const HTML = "text/html;profile=mcp-app";
 
+interface Tool {
+	name: string;
+	annotations?: { readOnlyHint?: boolean };
+	_meta?: { ui?: { resourceUri?: string; visibility?: string[] } };
+}
+const listTools = async () => (await ask("tools/list")).result?.tools as Tool[];
+
 describe("the tools with a widget", () => {
+	it("leave the saving to create_order, which a page may call as well as the model", async () => {
+		const tools = await listTools();
+		for (const tool of tools) if (tool._meta?.ui?.resourceUri) expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
+		expect(tools.find((tool) => tool.name === "create_order")?._meta?.ui).toEqual({ visibility: ["model", "app"] });
+	});
+
 	it("point to their page, and every page they point to is listed", async () => {
-		const { result: tools } = (await ask("tools/list")) as { result: { tools: { name: string; _meta?: { ui?: { resourceUri?: string } } }[] } };
-		const pointers = Object.fromEntries(tools.tools.flatMap((tool) => (tool._meta?.ui?.resourceUri ? [[tool.name, tool._meta.ui.resourceUri]] : [])));
-		expect(pointers).toEqual({ list_orders: pageUri("orders-table") });
+		const tools = await listTools();
+		const pointers = Object.fromEntries(tools.flatMap((tool) => (tool._meta?.ui?.resourceUri ? [[tool.name, tool._meta.ui.resourceUri]] : [])));
+		expect(pointers).toEqual({ get_sales_summary: pageUri("sales-chart"), list_orders: pageUri("orders-table"), open_order_form: pageUri("order-form") });
 
 		const { result: pages } = (await ask("resources/list")) as { result: { resources: { uri: string; mimeType: string }[] } };
 		expect(pages.resources.map((page) => page.uri).sort()).toEqual(WIDGETS.map((name) => pageUri(name)).sort());

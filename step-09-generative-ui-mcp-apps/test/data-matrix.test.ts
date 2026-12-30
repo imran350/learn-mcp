@@ -261,6 +261,10 @@ describe("data matrix: every tool", () => {
 				check("matchingOrders", got.matchingOrders, own.orders);
 				check("matchingTotal", got.matchingTotal, own.revenue);
 			}
+			if (tool === "open_order_form") {
+				check("customers listed", (got.customers as unknown[]).length, truth.get("public.customers")?.get(orgId) ?? 0);
+				check("products listed", (got.products as unknown[]).length, truth.get("public.products")?.get(orgId) ?? 0);
+			}
 			if (tool === "get_company_settings") check("currency", got.currency, who === "a" ? "EUR" : null);
 			if (tool === "search_sales_policy") check("rules found", (got.passages as unknown[]).length > 0, who !== "c");
 			if (tool === "find_products") check("products found", (got.products as unknown[]).length > 0, who === (args.need === "a drill for a job" ? "b" : "a"));

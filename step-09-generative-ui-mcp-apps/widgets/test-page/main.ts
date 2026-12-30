@@ -44,6 +44,7 @@ const say = (what: string, details?: unknown) => {
 
 function resultFor(widget: WidgetName, state: string): CallToolResult | undefined {
 	const sample = SAMPLES[widget];
+	if (sample.more?.[state]) return sample.more[state].result;
 	if (["full", "started at a later page", "calls fail"].includes(state)) return sample.full;
 	if (state === "empty") return sample.empty;
 	if (state === "failed") return { isError: true, content: [{ type: "text", text: "The tool could not reach the database." }] };
@@ -83,7 +84,8 @@ async function show(): Promise<void> {
 	};
 	current.oninitialized = async () => {
 		say("connected", current.getAppVersion());
-		await current.sendToolInput({ arguments: state === "started at a later page" ? SAMPLES[widget].laterInput : SAMPLES[widget].input });
+		const { input, laterInput, more } = SAMPLES[widget];
+		await current.sendToolInput({ arguments: more?.[state]?.input ?? (state === "started at a later page" ? laterInput : input) ?? input });
 		const result = resultFor(widget, state);
 		if (result) await current.sendToolResult(result);
 		if (state === "cancelled") await current.sendToolCancelled({ reason: "The user stopped it." });
@@ -110,9 +112,17 @@ async function show(): Promise<void> {
 	frame.srcdoc = html.replace("<head>", () => `<head><meta http-equiv="Content-Security-Policy" content="${CSP}">`);
 }
 
-for (const [name, options] of [["widget", WIDGETS], ["state", STATES]] as const) {
-	const select = controls.elements.namedItem(name) as HTMLSelectElement;
-	select.append(...options.map((option) => new Option(option)));
-}
-controls.addEventListener("change", () => void show());
+const choose = (name: string, options: readonly string[]) =>
+	(controls.elements.namedItem(name) as HTMLSelectElement).replaceChildren(...options.map((option) => new Option(option)));
+/** Every widget has the common states, some without the later page, and a few of its own. */
+const offerStates = () => {
+	const { laterInput, more = {} } = SAMPLES[new FormData(controls).get("widget") as WidgetName];
+	choose("state", [...STATES.filter((state) => laterInput || state !== "started at a later page"), ...Object.keys(more)]);
+};
+choose("widget", WIDGETS);
+offerStates();
+controls.addEventListener("change", (event) => {
+	if ((event.target as HTMLSelectElement).name === "widget") offerStates();
+	void show();
+});
 await show();

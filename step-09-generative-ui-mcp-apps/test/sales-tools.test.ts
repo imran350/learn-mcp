@@ -229,7 +229,7 @@ describe("describe_schema and the tool list", () => {
 			remove_member: { destructiveHint: true },
 			update_company_settings: { destructiveHint: true },
 		};
-		const reads = ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_company_settings", "get_sales_summary", "list_company_members", "list_my_companies", "list_orders", "search_sales_policy", "who_am_i"];
+		const reads = ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_company_settings", "get_sales_summary", "list_company_members", "list_my_companies", "list_orders", "open_order_form", "search_sales_policy", "who_am_i"];
 		expect([...tools.keys()].sort()).toEqual([...reads, ...Object.keys(writes)].sort());
 		for (const name of reads) expect(tools.get(name)?.annotations, name).toMatchObject({ readOnlyHint: true, openWorldHint: false });
 		for (const [name, hints] of Object.entries(writes)) {
@@ -240,6 +240,7 @@ describe("describe_schema and the tool list", () => {
 		expect(inputs("compare_designs")).toEqual(["question"]);
 		expect(inputs("create_order")).toEqual(["customer", "items", "orderDate", "requestId"]);
 		expect(inputs("describe_schema")).toEqual([]);
+		expect(inputs("open_order_form")).toEqual(["customer", "items", "orderDate"]);
 		expect(inputs("list_my_companies")).toEqual([]);
 		expect(inputs("search_sales_policy")).toEqual(["question"]);
 		expect(inputs("find_products")).toEqual(["need"]);

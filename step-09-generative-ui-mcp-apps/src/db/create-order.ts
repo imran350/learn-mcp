@@ -136,7 +136,7 @@ function asksForSameOrder(asked: NewOrder, saved: { email: string; order: SavedO
 function repeated(asked: NewOrder, earlier: { email: string; order: SavedOrder }): CreateOrderResult {
 	if (asksForSameOrder(asked, earlier)) return { created: false, order: earlier.order };
 	return {
-		problem: `This requestId already made order ${earlier.order.orderNo}, with different details. That order is unchanged. If the user wants another order, call again with a new requestId.`,
+		problem: `This request already made order ${earlier.order.orderNo}, with different details. That order is unchanged. Another order needs a new requestId.`,
 	};
 }
 

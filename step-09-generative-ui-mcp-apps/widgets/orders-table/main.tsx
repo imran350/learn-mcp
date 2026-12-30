@@ -6,6 +6,7 @@ import { formats } from "../shared/format.ts";
 import { Frame, Notice } from "../shared/frame.tsx";
 import { mount } from "../shared/mount.tsx";
 import { readResult } from "../shared/read-result.ts";
+import { tellModel } from "../shared/tell-model.ts";
 import { useToolView } from "../shared/use-tool-view.ts";
 import { endOf, FETCH, position, ROWS } from "./paging.ts";
 
@@ -21,14 +22,6 @@ async function loadMore(app: App, cursor: string): Promise<OrderList | undefined
 	}
 }
 
-/** Tells the model what is on screen, so that "what about the third one?" works. Not every app offers this. */
-function tellModel(app: App, orders: OrderList["orders"]): void {
-	if (!app.getHostCapabilities()?.updateModelContext) return;
-	const text = `The orders table now shows these orders:\n${asTable(orders)}`;
-	// The table works without it, so a failure needs no message.
-	app.updateModelContext({ content: [{ type: "text", text }] }).catch(() => {});
-}
-
 function Orders({ app, first, fromCursor, locale }: { app: App; first: OrderList; fromCursor: boolean; locale?: string }) {
 	const [list, setList] = useState(first);
 	const [start, setStart] = useState(0);
@@ -42,7 +35,8 @@ function Orders({ app, first, fromCursor, locale }: { app: App; first: OrderList
 
 	const show = (from: number, rows: OrderList["orders"]) => {
 		setStart(from);
-		tellModel(app, rows.slice(from, endOf(from, rows.length)));
+		// So that "what about the third one?" works.
+		tellModel(app, `The orders table now shows these orders:\n${asTable(rows.slice(from, endOf(from, rows.length)))}`);
 	};
 	const next = async () => {
 		if (loading || !hasNext) return;

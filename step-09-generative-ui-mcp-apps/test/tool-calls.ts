@@ -21,6 +21,8 @@ export const READS: Call[] = [
 	{ tool: "list_orders", args: { limit: 50 } },
 	// Letters that customers and products of every company have in their names.
 	{ tool: "list_orders", args: { limit: 50, customer: "o", product: "s" } },
+	{ tool: "open_order_form", args: {} },
+	{ tool: "open_order_form", args: { customer: "o", items: [{ product: "s", quantity: 2 }, { product: "drill" }] } },
 	{ tool: "answer_business_question", args: { question: "quiet_customers", from: "2026-03-01", to: "2026-04-30" } },
 	// The first two find something in a company made by addMarkedCompany(), the last two in the sample data.
 	{ tool: "search_sales_policy", args: { question: "What do new customers get off?" } },
@@ -44,6 +46,7 @@ export const VALID: Record<ToolName, Record<string, unknown>> = {
 	list_company_members: {},
 	list_my_companies: {},
 	list_orders: {},
+	open_order_form: {},
 	remove_member: { email: "nobody-here@example.test" },
 	search_sales_policy: { question: "What do new customers get off?" },
 	update_company_settings: { currency: "PKR" },
@@ -66,6 +69,12 @@ export async function each<T, R>(items: T[], run: (item: T) => Promise<R>, limit
 	return results;
 }
 
+/** open_order_form makes a new requestId on every call. The tests that compare two answers need them the same. */
+const withoutRequestId = (reply: ToolResult): ToolResult => {
+	const id = reply.structuredContent?.requestId;
+	return typeof id === "string" ? (JSON.parse(JSON.stringify(reply).replaceAll(id, "a-new-request-id")) as ToolResult) : reply;
+};
+
 /** Every read, as every one of these people. */
 export async function allReads<Name extends string>(
 	people: Record<Name, Connection>,
@@ -74,6 +83,6 @@ export async function allReads<Name extends string>(
 	return each(jobs, async (job) => ({
 		...job,
 		call: `${job.who}: ${job.tool} ${JSON.stringify(job.args)}`,
-		reply: await callTool(people[job.who].token, job.tool, job.args),
+		reply: withoutRequestId(await callTool(people[job.who].token, job.tool, job.args)),
 	}));
 }

@@ -1,0 +1,139 @@
+:root {
+	--field-line: var(--color-border-primary, light-dark(#8a8982, #8b8a82));
+	--strong: var(--color-background-inverse, light-dark(#1b1b1a, #f4f3ef));
+	--on-strong: var(--color-text-inverse, light-dark(#ffffff, #1b1b1a));
+}
+
+form,
+.saved {
+	display: grid;
+	gap: 16px;
+	padding: 4px;
+}
+
+h1 {
+	margin: 0;
+	font: inherit;
+	font-weight: var(--font-weight-semibold, 600);
+}
+
+/* Focus goes here when the order is saved, so that a screen reader says so. It isn't a control, so no ring. */
+h1:focus {
+	outline: none;
+}
+
+label {
+	display: grid;
+	gap: 4px;
+	/* Lets a long name in a list shrink instead of widening the page. */
+	min-width: 0;
+	color: var(--text-quiet);
+}
+
+select,
+input {
+	width: 100%;
+	min-height: 44px;
+	padding: 0 10px;
+	border: 1px solid var(--field-line);
+	border-radius: var(--radius);
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	text-overflow: ellipsis;
+}
+
+/* The list itself is drawn by the browser, on its own background. */
+option {
+	background: Canvas;
+	color: CanvasText;
+}
+
+.two {
+	display: grid;
+	grid-template-columns: 1fr 160px;
+	gap: 12px;
+}
+
+.lines {
+	display: grid;
+	gap: 12px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.lines li {
+	display: grid;
+	grid-template-columns: 1fr 96px 112px auto;
+	gap: 12px;
+	align-items: end;
+}
+
+/* As high as the fields, so that the amount is level with them. */
+.amount {
+	display: grid;
+	align-items: center;
+	min-height: 44px;
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+}
+
+.total {
+	display: flex;
+	gap: 12px;
+	justify-content: space-between;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+	font-weight: var(--font-weight-semibold, 600);
+	font-variant-numeric: tabular-nums;
+}
+
+.buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+button.main,
+button.main:hover {
+	border-color: transparent;
+	background: var(--strong);
+	color: var(--on-strong);
+}
+
+/* Level with the cells of the table above it. */
+.saved .total {
+	padding-inline: 8px;
+}
+
+form [role="alert"],
+.saved [role="alert"] {
+	padding: 0;
+}
+
+@media (max-width: 520px) {
+	.two {
+		grid-template-columns: 1fr;
+	}
+
+	/* The product on a line of its own, the rest below it. */
+	.lines li {
+		grid-template-columns: 96px 1fr auto;
+	}
+
+	.lines li label:first-child {
+		grid-column: 1 / -1;
+	}
+
+	.lines li + li {
+		padding-top: 12px;
+		border-top: 1px solid var(--line);
+	}
+
+	/* An iPhone zooms in on a field with smaller letters, and doesn't zoom out again. */
+	select,
+	input {
+		font-size: 16px;
+	}
+}

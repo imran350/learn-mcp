@@ -305,7 +305,8 @@ describe("no tool can tell which tier it is on", () => {
 
 	it("and its code never mentions a tier, a binding, the tenants table or a database driver", () => {
 		const files = import.meta.glob<string>("../src/tools/*.ts", { query: "?raw", import: "default", eager: true });
-		const tools = Object.entries(files).filter(([, code]) => code.includes("registerTool("));
+		// registerAppTool is for the tools that open a widget.
+		const tools = Object.entries(files).filter(([, code]) => /\bregister(App)?Tool\(/.test(code));
 		expect(tools).toHaveLength(TOOL_NAMES.length);
 		for (const [path, code] of tools) expect(code, path).not.toMatch(/\btiers?\b|\bbinding|HYPERDRIVE|\btenants\b|enterprise|from "pg"|db\/client|cloudflare:workers/i);
 	});

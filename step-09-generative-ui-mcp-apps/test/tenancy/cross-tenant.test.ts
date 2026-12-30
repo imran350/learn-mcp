@@ -54,6 +54,7 @@ const TEXT_FIELDS: Record<ToolName, ((guess: string) => Record<string, unknown>)
 	get_sales_summary: [(groupBy) => ({ groupBy })],
 	invite_member: [(email) => ({ email })],
 	list_orders: [(customer) => ({ customer }), (product) => ({ product }), (cursor) => ({ cursor })],
+	open_order_form: [(customer) => ({ customer }), (product) => ({ items: [{ product }] })],
 	remove_member: [(email) => ({ email })],
 	search_sales_policy: [(name) => ({ question: `What are the payment terms for orders from ${name}?` })],
 	update_company_settings: [(currency) => ({ currency })],
@@ -197,13 +198,19 @@ describe.each([
 		const check = ({ tool, toArgs, real, madeUp }: (typeof jobs)[number]) =>
 			Promise.all([real, madeUp].map((guess) => call(tool, toArgs(guess)))).then(([forReal, forMadeUp]) => {
 				const answer = (reply: ToolResult | undefined, guess: string) =>
-					text(reply).replaceAll(guess, "GUESS").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "TIME");
+					text(reply)
+						.replaceAll(guess, "GUESS")
+						.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "TIME")
+						// open_order_form makes a new one on every call.
+						.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "REQUEST");
 				const why = `${tool} ${text(toArgs(real))}`;
 				expect(answer(forReal, real), why).toBe(answer(forMadeUp, madeUp));
 				expect(secretsIn(answer(forReal, real), victim), why).toEqual([]);
 				// Inviting the victim's admin does work: into the attacker's own company, and only if they accept.
-				const { matchingOrders, abstained } = forReal?.structuredContent ?? {};
-				if (tool !== "invite_member") expect(forReal?.isError || matchingOrders === 0 || abstained, why).toBe(true);
+				const { matchingOrders, abstained, notFound } = forReal?.structuredContent ?? {};
+				// The order form opens anyway, and says that it knows no such name.
+				if (tool === "open_order_form") expect(notFound, why).toEqual([real]);
+				else if (tool !== "invite_member") expect(forReal?.isError || matchingOrders === 0 || abstained, why).toBe(true);
 			});
 		await leavesVictimAlone(async () => {
 			// Removals first: after an invitation, the same call would cancel it.
@@ -410,7 +417,7 @@ describe.each([
 				const leaking = await withoutCompanyFilters(() => allReads(people), /public\.tenants/);
 				expect(leaking.filter((r) => r.reply.isError).map((r) => r.call)).toEqual([]);
 				const different = new Set(leaking.filter((r, i) => text(r.reply) !== text(normal[i]?.reply)).map((r) => r.tool));
-				for (const tool of ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_sales_summary", "list_orders", "search_sales_policy"]) expect(different, tool).toContain(tool);
+				for (const tool of ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_sales_summary", "list_orders", "open_order_form", "search_sales_policy"]) expect(different, tool).toContain(tool);
 				const found = await withoutCompanyFilters(() => call("list_orders", { customer: victim.copy }), /public\.tenants/);
 				expect(text(found)).toContain(`${victim.copy}-1`);
 			});

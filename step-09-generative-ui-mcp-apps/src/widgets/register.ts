@@ -5,7 +5,9 @@ import { WIDGETS, type WidgetName } from "./names.ts";
 import { PAGE_HTML, pageUri } from "./pages.ts";
 
 const ABOUT: Record<WidgetName, { title: string; description: string }> = {
+	"order-form": { title: "Order form", description: "Lets the user fill in a new order, and saves it with create_order." },
 	"orders-table": { title: "Orders table", description: "Shows the orders that list_orders found, ten at a time." },
+	"sales-chart": { title: "Sales chart", description: "Draws the totals that get_sales_summary found, with the numbers beside them." },
 };
 
 // Said out loud instead of left to each app's defaults, which differ.

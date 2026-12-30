@@ -1,8 +1,11 @@
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { GROUPINGS, GROUPS, QUESTIONS, summarizeSales } from "../db/questions.ts";
+import { pageUri } from "../widgets/pages.ts";
 import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
+import { salesSummarySchema } from "./results.ts";
 import { asTable, fromInput, periodProblem, toInput } from "./shared.ts";
 
 const inputSchema = z
@@ -14,28 +17,19 @@ const inputSchema = z
 	})
 	.strict();
 
-const outputSchema = z.object({
-	groupBy: z.enum(GROUPS),
-	rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).describe("One row per group. Money has no currency recorded."),
-	totalOrders: z.number().int().describe("All orders in the period, including any behind rows not shown."),
-	totalRevenue: z.number().describe("All revenue in the period, including any behind rows not shown."),
-	revenueNotShown: z.number().describe("The part of totalRevenue that belongs to groups left out by limit. 0 when every group is shown."),
-	truncated: z.boolean().describe("True when there are more groups than the limit."),
-	firstOrderDate: z.string().nullable().describe("The company's first order date, whatever period was asked for. Null means it has no orders."),
-	lastOrderDate: z.string().nullable().describe("The company's latest order date, whatever period was asked for."),
-});
-
 /** Totals by month, product or customer, with the overall total beside them. */
 export function registerGetSalesSummary(server: McpServer, ctx: ToolContext, run: RunTool): void {
-	server.registerTool(
+	registerAppTool(
+		server,
 		"get_sales_summary",
 		{
 			title: "Summarize sales",
 			description:
-				"Add up the user's company's sales by month, product or customer for any period, with the overall number of orders and revenue. Use this for totals, trends, and best-selling products or customers, and never estimate or add these up yourself. To compare two periods, call it once for each. To see individual orders use list_orders. For anything else, such as categories, cities, slow products, quiet customers or price changes, use answer_business_question.",
+				"Add up the user's company's sales by month, product or customer for any period, with the overall number of orders and revenue. Use this for totals, trends, and best-selling products or customers, and never estimate or add these up yourself. To compare two periods, call it once for each. Some apps also show the answer as a chart with every number; there, say what stands out instead of repeating them all. To see individual orders use list_orders. For anything else, such as categories, cities, slow products, quiet customers or price changes, use answer_business_question.",
 			inputSchema,
-			outputSchema,
+			outputSchema: salesSummarySchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			_meta: { ui: { resourceUri: pageUri("sales-chart") } },
 		},
 		async ({ groupBy, from, to, limit }) =>
 			run(

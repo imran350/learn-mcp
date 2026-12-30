@@ -1,0 +1,4 @@
+# The migration runner stores each file's checksum. Git on Windows would turn
+# these line endings into CRLF on checkout, and every applied migration would
+# then look edited. Keep them exactly as they were applied.
+*.sql text eol=lf

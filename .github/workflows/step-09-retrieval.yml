@@ -1,0 +1,48 @@
+# Step 09: fails when a change makes the search of policies or products worse.
+#
+# It loads the sample policies and products into an empty Postgres that exists only
+# for this run, asks the questions in evals/, and compares the result with
+# evals/baseline.json. It uses the test embedder, which only counts words, so it
+# needs no Neon branch, no Cloudflare account and no secret. The real model is
+# measured by hand, with `npm run eval:retrieval`.
+name: "Step 09: retrieval"
+
+on:
+  push:
+    paths: ["step-09-generative-ui-mcp-apps/**"]
+  pull_request:
+    paths: ["step-09-generative-ui-mcp-apps/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: step-09-generative-ui-mcp-apps
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          # No password: only this job can reach it, and it holds only sample data.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-09-generative-ui-mcp-apps/package-lock.json
+      - run: npm ci
+      - run: npm run eval:retrieval -- --embedder test --database postgres://postgres@localhost:5432/postgres

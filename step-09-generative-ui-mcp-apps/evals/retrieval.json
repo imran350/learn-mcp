@@ -1,0 +1,15 @@
+[
+	{ "company": "company-a", "question": "What is the most a new customer can get off a first order?", "expect": { "document": "discounts", "line": 3 } },
+	{ "company": "company-a", "question": "Whose approval do I need to give a shop 20% off?", "expect": { "document": "discounts", "line": 6 } },
+	{ "company": "company-a", "question": "Can a customer send back a box of pens they already opened?", "expect": { "document": "returns", "line": 4 } },
+	{ "company": "company-a", "question": "A regular customer wants 30 days to pay an invoice. Is that allowed?", "expect": { "document": "credit-terms", "line": 4 } },
+	{ "company": "company-a", "question": "Who pays for sending unwanted goods back to us?", "expect": { "document": "returns", "line": 6 } },
+	{ "company": "company-a", "question": "Do we match a competitor's lower price?", "expect": "abstain" },
+
+	{ "company": "company-b", "question": "What is the most a new customer can get off a first order?", "expect": { "document": "discounts", "line": 3 } },
+	{ "company": "company-b", "question": "Is there something off for an order of PKR 300,000?", "expect": { "document": "discounts", "line": 4 } },
+	{ "company": "company-b", "question": "Can a customer return a bottle of floor cleaner they opened?", "expect": { "document": "returns", "line": 4 } },
+	{ "company": "company-b", "question": "How much can a customer owe us in unpaid invoices?", "expect": { "document": "credit-terms", "line": 5 } },
+	{ "company": "company-b", "question": "The goods arrived damaged. What does the customer have to send us?", "expect": { "document": "returns", "line": 6 } },
+	{ "company": "company-b", "question": "How much does delivery to Karachi cost?", "expect": "abstain" }
+]

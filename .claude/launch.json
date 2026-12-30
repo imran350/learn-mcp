@@ -18,6 +18,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "step-08-semantic-search-pgvector", "run", "dev"],
       "port": 5173
+    },
+    {
+      "name": "step-09-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "step-09-generative-ui-mcp-apps", "run", "dev"],
+      "port": 5173
     }
   ]
 }

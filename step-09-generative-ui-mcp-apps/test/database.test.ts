@@ -417,7 +417,8 @@ describe("the vector index (0013)", () => {
 
 	it("never hides a small company's rules behind a bigger one's", { timeout: 90_000 }, async () => {
 		await asOwner(async (client) => {
-			await addPolicy(client, "org-few", "returns", ["1. Opened goods can't come back.", "2. Unopened goods can be returned.", "3. The customer pays for returned goods."]);
+			// No two are equally near to the question: Postgres may give equals in either order.
+			await addPolicy(client, "org-few", "returns", ["1. Opened goods can't come back.", "2. Unopened goods can be returned.", "3. The customer pays for returned goods in full."]);
 			await addPolicy(client, "org-crowd", "returns", [`1. ${question}`]);
 			// 300 more rules, every one nearer to the question than any of the small company's.
 			await client.query(

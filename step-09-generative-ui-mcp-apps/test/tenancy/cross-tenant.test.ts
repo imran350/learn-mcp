@@ -411,14 +411,17 @@ describe.each([
 			});
 
 			// The same queries, with the policies out of the way too: now they do leak. So the
-			// filters really were gone, and the policies are what stopped them. The tier lookup
-			// keeps its filter, because the server refuses every call when it finds two rows.
+			// filters really were gone, and the policies are what stopped them. Two lookups keep
+			// their filter, because the server refuses to go on when it finds others' rows there:
+			// the tier, and which model made the embeddings. add-policy-document.test.ts saves
+			// rules under the real model's name, in this same database.
+			const kept = /public\.tenants|embedding_model AS model/;
 			await withBindings(BYPASSING, async () => {
-				const leaking = await withoutCompanyFilters(() => allReads(people), /public\.tenants/);
+				const leaking = await withoutCompanyFilters(() => allReads(people), kept);
 				expect(leaking.filter((r) => r.reply.isError).map((r) => r.call)).toEqual([]);
 				const different = new Set(leaking.filter((r, i) => text(r.reply) !== text(normal[i]?.reply)).map((r) => r.tool));
 				for (const tool of ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_sales_summary", "list_orders", "open_order_form", "search_sales_policy"]) expect(different, tool).toContain(tool);
-				const found = await withoutCompanyFilters(() => call("list_orders", { customer: victim.copy }), /public\.tenants/);
+				const found = await withoutCompanyFilters(() => call("list_orders", { customer: victim.copy }), kept);
 				expect(text(found)).toContain(`${victim.copy}-1`);
 			});
 		});

@@ -1,16 +1,24 @@
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { orderFormData } from "../db/order-form.ts";
+import { type FormCustomer, orderFormData } from "../db/order-form.ts";
 import { pageUri } from "../widgets/pages.ts";
 import type { ToolContext } from "./context.ts";
 import { type RunTool, toolError } from "./errors.ts";
-import { orderFormSchema } from "./results.ts";
+import { type OrderForm, orderFormSchema } from "./results.ts";
 import { asTable, MOST_ITEMS, orderDateProblem, orderedProduct, orderedQuantity } from "./shared.ts";
 
 const inputSchema = z
 	.object({
-		customer: z.string().trim().min(1).max(200).optional().describe("The customer's name or part of it, or their email, if the user said it."),
+		customer: z
+			.string()
+			.trim()
+			.min(1)
+			.max(200)
+			.optional()
+			.describe(
+				"The customer the user named: a name or part of it, or an email. Always send it when they named one, even if it is all they said, or the form opens with no customer chosen. Leave it out only when they named nobody.",
+			),
 		items: z
 			.array(
 				z
@@ -28,6 +36,21 @@ const inputSchema = z
 	.strict();
 
 /**
+ * What the form already has, in words. Without this a model can only see that
+ * nothing went wrong, and it has told a user that the customer was filled in
+ * when the field was empty.
+ */
+function alreadyIn(customer: FormCustomer | null, asked: string | undefined, { items, orderDate }: OrderForm["filledIn"]): string {
+	const chosen = [
+		...(customer ? [`the customer ${customer.name}, ${customer.city}`] : []),
+		...items.flatMap(({ product, quantity }) => (product ? [quantity === null ? product : `${quantity} of ${product}`] : [])),
+		...(orderDate ? [`the date ${orderDate}`] : []),
+	];
+	const none = asked === undefined ? "No customer was sent, so that field is empty and the user has to choose one there." : "The customer field is empty, so the user has to choose one there.";
+	return [chosen.length > 0 ? `Filled in: ${chosen.join("; ")}.` : "Nothing is filled in yet.", ...(customer ? [] : [none, "Don't say that a customer is filled in."])].join(" ");
+}
+
+/**
  * Opens the order form, and changes nothing. The form itself calls create_order
  * when the user presses its button, with the requestId made here: a form that is
  * sent twice, or opened again in an old chat, still makes only one order.
@@ -39,7 +62,7 @@ export function registerOpenOrderForm(server: McpServer, ctx: ToolContext, run: 
 		{
 			title: "Open the order form",
 			description:
-				"Open a form in the chat for recording a new sales order: the user chooses the customer, products and quantities, sees the total, and saves it there. Use it when the user wants to record, add or place an order but hasn't said the customer and every product and quantity, or asks for a form. Open it right away instead of asking for the missing details first, and pass on whatever they already said: it is filled in for them. If they gave every detail, call create_order instead. This only opens the form and saves nothing. The form saves the order itself, so don't call create_order for the same order.",
+				'Use this to open a form in the chat when the user wants to record, add, enter or place an order, as in "I want to record an order for ...". Call it right away, even if they said only the customer or nothing else: don\'t ask for products or quantities first, and don\'t make a form of your own. This one has the company\'s own customers, products and catalog prices to choose from, shows the total, and saves the order itself, once. Send whatever the user already said, above all the customer, and it is filled in. Do not use it when they already gave the customer and every product and quantity: call create_order then. Opening the form saves nothing. The user saves it there, so don\'t call create_order for the same order.',
 			inputSchema,
 			outputSchema: orderFormSchema,
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -71,6 +94,7 @@ export function registerOpenOrderForm(server: McpServer, ctx: ToolContext, run: 
 					text = [
 						"The user can fill in the form and save the order there. If this app shows no form, ask for what is missing in the chat, then call create_order with this requestId:",
 						form.requestId,
+						alreadyIn(customer, askedCustomer, form.filledIn),
 						...(notFound.length > 0 ? [`Not filled in, because these fit nothing or more than one name: ${notFound.join("; ")}.`] : []),
 						`Customers${form.customersNotListed > 0 ? `, without ${form.customersNotListed} more` : ""}:`,
 						asTable(form.customers),

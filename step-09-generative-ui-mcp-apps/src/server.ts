@@ -22,6 +22,16 @@ import { registerWhoAmI } from "./tools/who-am-i.ts";
 import { registerWidgets } from "./widgets/register.ts";
 
 /**
+ * What a model reads about the server as a whole, beside each tool's own
+ * description. It is part of the MCP standard, but an app may ignore it, so it
+ * only repeats what matters most: these tools bring their own screens. An app
+ * that can draw forms and charts itself would otherwise make one up, without the
+ * company's products in it. Kept short, because an app may read only the start.
+ */
+export const INSTRUCTIONS =
+	"One company's sales data. Three tools show it in the chat on their own screens, so call them instead of drawing a form, table or chart yourself. New order: call open_order_form at once, with the customer if the user named one, and don't ask for products first. Orders: list_orders shows a table; call it again with its filters for each new question. Totals, best sellers or trends: get_sales_summary draws a chart. If the app shows no such screens, answer from the tools' text.";
+
+/**
  * Builds a brand-new MCP server for ONE request.
  *
  * createMcpHandler calls this factory on every request, so nothing a request
@@ -42,10 +52,7 @@ import { registerWidgets } from "./widgets/register.ts";
 export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	const ctx = toolContext(tenant);
 	const run = toolRunner(ctx, ran);
-	const server = new McpServer({
-		name: "learn-mcp-step-09",
-		version: "0.9.0",
-	});
+	const server = new McpServer({ name: "learn-mcp-step-09", version: "0.9.0" }, { instructions: INSTRUCTIONS });
 
 	// Identity from the verified token and D1, never from the model.
 	registerWhoAmI(server, ctx, run);

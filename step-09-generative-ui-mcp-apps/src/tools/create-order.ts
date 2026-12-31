@@ -27,7 +27,7 @@ const inputSchema = z
 			.string()
 			.regex(/^[A-Za-z0-9_-]{8,64}$/, "requestId must be 8 to 64 letters, digits, - or _, such as a UUID.")
 			.describe(
-				"The ID for this one order: the one open_order_form returned, or a new random UUID of your own. Use a new one for each new order. If a call fails or times out, send the same requestId with the same details: it returns the first order instead of making a second.",
+				"The ID for this one order: the one open_order_form returned, or a new random UUID of your own. Use a new one for each new order, and never make it from the order's details, such as the customer or date: a later order could get the same one, and would then not be saved. If a call fails or times out, send the same requestId with the same details: it returns the first order instead of making a second.",
 			),
 	})
 	.strict();
@@ -43,7 +43,7 @@ export function registerCreateOrder(server: McpServer, ctx: ToolContext, run: Ru
 		{
 			title: "Create an order",
 			description:
-				"Record a new sales order for one of the user's company's existing customers. This saves real data and can't be undone with these tools, so call it only when the user has asked for the order and the customer, products and quantities are clear. If any is missing or a guess, call open_order_form instead, so the user can fill in the rest. Prices come from the catalog. It can't change or cancel an order, or add a customer or product. Afterwards, tell the user the order number and total.",
+				"Record a new sales order for one of the user's company's existing customers. This saves real data and can't be undone with these tools, so call it only when the user has asked for the order and the customer, products and quantities are clear. If any is missing or a guess, don't ask for it in the chat: call open_order_form instead, so the user can fill in the rest there. Prices come from the catalog. It can't change or cancel an order, or add a customer or product. Afterwards, tell the user the order number and total.",
 			inputSchema,
 			outputSchema: createdOrderSchema,
 			// Not destructive: it only adds, and never changes or removes a row.

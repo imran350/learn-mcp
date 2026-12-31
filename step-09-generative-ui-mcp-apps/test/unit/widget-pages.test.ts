@@ -1,6 +1,6 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { describe, expect, it } from "vitest";
-import { createServer } from "../../src/server.ts";
+import { createServer, INSTRUCTIONS } from "../../src/server.ts";
 import { parseTenantContext } from "../../src/tenant/context.ts";
 import { WIDGETS } from "../../src/widgets/names.ts";
 import { PAGE_HTML, pageUri } from "../../src/widgets/pages.ts";
@@ -89,6 +89,22 @@ describe("the words a model chooses a widget by", () => {
 		expect(said.get("create_order")).toContain("call open_order_form instead");
 		// It can answer some of the chart's questions too, but only as text.
 		expect(said.get("answer_business_question")).toContain("use get_sales_summary, which draws a chart");
+	});
+
+	it("open the form for an order with only a customer, instead of asking or making another form", async () => {
+		const form = (await listTools()).find((tool) => tool.name === "open_order_form");
+		for (const words of ["I want to record an order for", "even if they said only the customer", "don't ask for products or quantities first", "don't make a form of your own"]) expect(form?.description).toContain(words);
+		expect(form?.inputSchema.properties?.customer?.description).toContain("Always send it when they named one");
+		expect((await describeTools()).get("create_order")).toContain("don't ask for it in the chat");
+	});
+
+	it("are repeated for the server as a whole, short enough for an app that reads only the start", async () => {
+		const { result } = await ask("server/discover");
+		expect(result?.instructions).toBe(INSTRUCTIONS);
+		expect(INSTRUCTIONS.length).toBeLessThanOrEqual(512);
+		expect(INSTRUCTIONS).not.toMatch(/claude|chatgpt|openai|anthropic/i);
+		const tools = (await listTools()).filter((tool) => tool._meta?.ui?.resourceUri).map((tool) => tool.name);
+		expect((INSTRUCTIONS.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []).sort()).toEqual(tools.sort());
 	});
 
 	it("tell it to ask again for one customer's orders, not to pick them from the rows on screen", async () => {

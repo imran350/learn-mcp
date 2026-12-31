@@ -1,6 +1,6 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { theOne } from "../../src/db/order-form.ts";
+import { plain, theOne } from "../../src/db/order-form.ts";
 import type { OrderForm } from "../../src/tools/results.ts";
 import { orderDays } from "../../src/tools/shared.ts";
 import { type Draft, lineTotal, mayAddLine, problemWith, startDraft, today, toNewForm, toOrder } from "../../widgets/order-form/draft.ts";
@@ -132,6 +132,9 @@ describe("theOne: which customer or product the user means", () => {
 		{ name: "Twin Store", email: "one@twin.example" },
 		{ name: "Twin Store", email: "two@twin.example" },
 		{ name: "Steel Shelf" },
+		{ name: "Al-Noor Traders", city: "Lahore", email: "alnoor@a.example" },
+		{ name: "Pin Shop", city: "Hub", email: "one@pin.example" },
+		{ name: "Pin Shop", city: "Dera Ghazi Khan", email: "two@pin.example" },
 	];
 
 	it("takes an exact name first, then any capitals or an email, then a part of only one name", () => {
@@ -141,7 +144,22 @@ describe("theOne: which customer or product the user means", () => {
 		expect(theOne(rows, "shelf")).toBe(rows[5]);
 	});
 
-	it("never guesses between two", () => {
-		for (const asked of ["drill", "Twin Store", "twin", "s", "nothing like it"]) expect(theOne(rows, asked), asked).toBeNull();
+	// In the live test the form opened with no customer, and the model spoke of "… (Karachi)".
+	it.each(["Al-Noor Traders (Lahore)", "Al-Noor Traders, Lahore", "al-noor traders lahore", "Al-Noor, Lahore", "Al Noor Traders", "Al‑Noor  Traders.", '"Al-Noor Traders"'])("knows Al-Noor Traders as %s", (asked) => {
+		expect(theOne(rows, asked)).toBe(rows[6]);
+	});
+
+	it("tells two customers with one name apart by their city", () => {
+		expect(theOne(rows, "Pin Shop (Hub)")).toBe(rows[7]);
+		expect(theOne(rows, "pin shop, dera ghazi khan")).toBe(rows[8]);
+	});
+
+	it("never guesses between two, from a city alone, or against the city", () => {
+		for (const asked of ["drill", "Twin Store", "twin", "s", "nothing like it", "Pin Shop", "Lahore", "Al-Noor Traders (Hub)", "Pin Shop, Lahore", "-", "()"]) expect(theOne(rows, asked), asked).toBeNull();
+	});
+
+	it("keeps the letters of every language", () => {
+		expect(plain("  النور ٹریڈرز (لاہور) ")).toBe("النور ٹریڈرز لاہور");
+		expect(plain("Café 7 – Ünal")).toBe("café 7 ünal");
 	});
 });

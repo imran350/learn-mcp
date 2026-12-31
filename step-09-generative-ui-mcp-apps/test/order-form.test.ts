@@ -52,13 +52,30 @@ describe("open_order_form", () => {
 
 	it("fills in what the user already said, also from a part of a name", SLOW, async () => {
 		const items = [{ product: "drill", quantity: 3 }, { product: `${B} SAW` }];
-		const form = await formFor(b, { customer: "SHOP@b.example", items, orderDate: "2026-12-01" });
+		const result = await open(b, { customer: "SHOP@b.example", items, orderDate: "2026-12-01" });
+		const form = orderFormSchema.parse(result.structuredContent);
 		expect(form.filledIn).toEqual({
 			customer: `${B} Shop`,
 			items: [{ product: `${B} Drill`, quantity: 3 }, { product: `${B} Saw`, quantity: null }],
 			orderDate: "2026-12-01",
 		});
 		expect(form.notFound).toEqual([]);
+		// The model may repeat this to the user, so it has to be what the form shows.
+		expect(textOf(result)).toContain(`Filled in: the customer ${B} Shop, ${B} Quetta; 3 of ${B} Drill; ${B} Saw; the date 2026-12-01.`);
+	});
+
+	it.each([`${B} Shop (${B} Quetta)`, `${B} Shop, ${B} Quetta`, `${B} Shop.`])("knows the customer as a model may write them: %s", SLOW, async (customer) => {
+		const form = await formFor(b, { customer });
+		expect(form.filledIn.customer).toBe(`${B} Shop`);
+		expect(form.notFound).toEqual([]);
+	});
+
+	it("says that the customer is still empty, whether none was sent or none fits", SLOW, async () => {
+		const [none, unknown] = [textOf(await open(b)), textOf(await open(b, { customer: "Nobody" }))];
+		expect(none).toContain("Nothing is filled in yet. No customer was sent, so that field is empty");
+		expect(unknown).toContain("The customer field is empty");
+		expect(unknown).toContain("Not filled in, because these fit nothing or more than one name: Nobody.");
+		for (const text of [none, unknown]) expect(text).toContain("Don't say that a customer is filled in.");
 	});
 
 	it("leaves a name open that fits nothing here, or more than one, also when another company has it", SLOW, async () => {
@@ -90,6 +107,16 @@ describe("open_order_form", () => {
 		expect(form.productsNotListed).toBe(20);
 		expect(form.products).toContainEqual({ name: last, price: LISTED + 20 });
 		expect(form.filledIn.items).toEqual([{ product: last, quantity: null }]);
+
+		// Customers too, by name with the city behind it, when they would come after the limit.
+		await asOwner((client) =>
+			client.query("INSERT INTO public.customers (org_id, name, email, city) SELECT $1, 'Customer-' || lpad(n::text, 3, '0'), n || '@c.example', 'Hub' FROM generate_series(1, $2::int) AS n", [c.orgId, LISTED + 20]),
+		);
+		for (const customer of [`Customer-${LISTED + 20} (Hub)`, `${LISTED + 20}, Hub`]) {
+			const { customers, filledIn } = await formFor(c, { customer });
+			expect(customers).toHaveLength(LISTED);
+			expect(filledIn.customer).toBe(`Customer-${LISTED + 20}`);
+		}
 	});
 
 	it("refuses a company, a price, a bad date and too many products", SLOW, async () => {

@@ -121,6 +121,8 @@ export const SAMPLES: Record<WidgetName, Sample> = {
 		empty: orderForm({}, { customers: [] }),
 		full: orderForm(),
 		more: {
+			// What the live server answers to "I want to record an order for Al-Noor Traders".
+			"only the customer named": { input: { customer: "Al-Noor Traders" }, result: orderForm({ customer: "Al-Noor Traders" }) },
 			"partly filled in": {
 				input: { customer: "al-noor", items: [{ product: "steel shelf", quantity: 4 }, { product: "tape" }] },
 				result: orderForm(

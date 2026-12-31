@@ -571,7 +571,9 @@ describe("an ID that no company has, in the operator scripts", () => {
 		});
 	});
 
-	it("can be cleaned up without touching anyone else", SLOW, async () => {
+	// The longest test here: it loads all the sample data and then sends many queries, one after
+	// another. On a slow line, beside other test files, that took more than 90 seconds.
+	it("can be cleaned up without touching anyone else", { timeout: 240_000 }, async () => {
 		const next = await connectNewUser();
 		await undone(async (inDatabase, clients) => {
 			/** Every row of three companies that must stay as they are. */

@@ -1,7 +1,7 @@
 https://learn-mcp-step-08.imran350.workers.dev/mcp
 Route: FDE Hackathon
 Hours: in class 0 · at home 12 · total 12
-Defence video: [add the link here]
+Defence video: https://www.youtube.com/watch?v=waFgFVpAxkY
 
 # Step 08 notes: Semantic search with pgvector
 

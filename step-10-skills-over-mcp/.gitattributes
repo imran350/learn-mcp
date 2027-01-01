@@ -2,3 +2,6 @@
 # these line endings into CRLF on checkout, and every applied migration would
 # then look edited. Keep them exactly as they were applied.
 *.sql text eol=lf
+# A skill's digest covers its exact bytes. With CRLF the same skill would have
+# another digest on another computer, and every user would have to approve it again.
+src/skills/**/*.md text eol=lf

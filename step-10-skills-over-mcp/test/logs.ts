@@ -6,14 +6,16 @@ export type Line = {
 	app: string;
 	requestId: string;
 	tool?: string;
+	method?: string;
+	skill?: string;
 	outcome: string;
 	code?: string;
 	cause?: string;
 	ms?: number;
 };
 
-/** Runs `run` and returns every "Tool call" line it logged, as data, and everything logged as raw text. */
-export async function logOf(run: () => Promise<unknown>): Promise<{ lines: Line[]; raw: string }> {
+/** Runs `run` and returns the lines it logged about tools and about skills, as data, and everything logged as raw text. */
+export async function logOf(run: () => Promise<unknown>): Promise<{ lines: Line[]; skillLines: Line[]; raw: string }> {
 	const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
 	const calls: unknown[][] = [];
 	try {
@@ -22,5 +24,6 @@ export async function logOf(run: () => Promise<unknown>): Promise<{ lines: Line[
 	} finally {
 		vi.restoreAllMocks();
 	}
-	return { lines: calls.filter(([message]) => message === "Tool call").map(([, line]) => line as Line), raw: JSON.stringify(calls) };
+	const about = (what: string) => calls.filter(([message]) => message === what).map(([, line]) => line as Line);
+	return { lines: about("Tool call"), skillLines: about("Skill request"), raw: JSON.stringify(calls) };
 }

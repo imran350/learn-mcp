@@ -3,11 +3,12 @@ import type { TenantContext, TenantRejection } from "./tenant/context.ts";
 import { tenantName } from "./tenant/names.ts";
 
 /**
- * ONE LOG LINE PER TOOL CALL: which company, user and app called which tool, and
- * how it ended. It never holds a token, a tool's input or its result, because
- * those carry customers' names and sales figures.
+ * ONE LOG LINE PER TOOL CALL, and one per request for a skill: which company,
+ * user and app asked for which tool or skill, and how it ended. It never holds a
+ * token, an input or a result, because those carry customers' names and sales
+ * figures.
  *
- * - ok: the tool did what was asked.
+ * - ok: the server did what was asked.
  * - refused: nothing went wrong here, but the call wasn't allowed or its input
  *   made no sense.
  * - failed: something broke, such as the database. `code` says what.
@@ -37,8 +38,14 @@ export type ToolName = (typeof TOOL_NAMES)[number];
 
 export type AskedTool = ToolName | "unknown";
 
-export interface CallOutcome {
-	tool?: AskedTool;
+/** Every skill, for the same reason. */
+export const SKILL_NAMES = ["monthly-sales-review"] as const;
+export type SkillName = (typeof SKILL_NAMES)[number];
+
+/** The three ways to ask for one. resources/read counts here only for a skill's file. */
+export type SkillMethod = "skills/list" | "skills/get" | "resources/read";
+
+interface Outcome {
 	outcome: "ok" | "refused" | "failed";
 	/** An error code or a fixed reason. Never an error's message: it can hold row values. */
 	code?: string;
@@ -47,17 +54,32 @@ export interface CallOutcome {
 	ms?: number;
 }
 
-export function logCall(who: Pick<TenantContext, "orgId" | "userId" | "clientId" | "requestId"> | TenantRejection["who"], call: CallOutcome): void {
+export interface CallOutcome extends Outcome {
+	tool?: AskedTool;
+}
+
+export interface SkillOutcome extends Outcome {
+	method: SkillMethod;
+	/** Missing for skills/list, which asks for no skill in particular. */
+	skill?: SkillName | "unknown";
+}
+
+type Who = Pick<TenantContext, "orgId" | "userId" | "clientId" | "requestId"> | TenantRejection["who"];
+
+function log(message: string, who: Who, what: Outcome): void {
 	const line = {
 		company: who.orgId ? tenantName({ orgId: who.orgId }) : "none",
 		user: who.userId ?? "none",
 		app: who.clientId,
 		requestId: who.requestId,
-		...call,
+		...what,
 	};
-	if (call.outcome === "failed") console.error("Tool call", line);
-	else console.log("Tool call", line);
+	if (what.outcome === "failed") console.error(message, line);
+	else console.log(message, line);
 }
+
+export const logCall = (who: Who, call: CallOutcome): void => log("Tool call", who, call);
+export const logSkillRequest = (who: Who, request: SkillOutcome): void => log("Skill request", who, request);
 
 const toolCallSchema = z.object({
 	method: z.literal("tools/call"),

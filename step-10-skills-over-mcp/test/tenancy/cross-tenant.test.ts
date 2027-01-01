@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { auth } from "../../src/auth/index.ts";
-import { TOOL_NAMES, type ToolName } from "../../src/call-log.ts";
+import { SKILL_NAMES, TOOL_NAMES, type ToolName } from "../../src/call-log.ts";
 import { forTenant, type TenantDb, type TenantOptions } from "../../src/db/client.ts";
 import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
 import { tenantKey } from "../../src/tenant/names.ts";
@@ -458,8 +458,8 @@ describe.each([
 		tried("cache keys", TOOL_NAMES.length + 2 + crafted.length + 1);
 	});
 
-	// The only resources are the widget pages, the same for everyone. A resource that
-	// isn't one of them fails the first check: give it attacks of its own here first.
+	// The only resources are the widget pages and the shared skill, the same for everyone.
+	// Any other fails one of the first checks: give it attacks of its own here first.
 	attempt("through the widget pages: they are the same for everyone and hold nobody's data", async () => {
 		const ask = async (who: Connection, method: string, params: Record<string, unknown> = {}) => {
 			const response = await callMcp(who.token, 1, method, params);
@@ -469,7 +469,7 @@ describe.each([
 		const { result: listed } = await ask(attacker.admin, "resources/list");
 		expect((listed.resources as { uri: string }[]).map((r) => r.uri).sort()).toEqual(WIDGETS.map((name) => pageUri(name)).sort());
 		const { result: templates } = await ask(attacker.admin, "resources/templates/list");
-		expect((templates.resourceTemplates as { uriTemplate: string }[]).map((t) => t.uriTemplate).sort()).toEqual(WIDGETS.map((name) => pageUri(name, "{version}")).sort());
+		expect((templates.resourceTemplates as { uriTemplate: string }[]).map((t) => t.uriTemplate).sort()).toEqual([...WIDGETS.map((name) => pageUri(name, "{version}")), "skill://{+path}"].sort());
 
 		const addresses = WIDGETS.flatMap((name) => [pageUri(name), pageUri(name, "0123456789ab")]);
 		const requests: [method: string, params: Record<string, unknown>][] = [["resources/list", {}], ["resources/templates/list", {}], ...addresses.map((uri): [string, Record<string, unknown>] => ["resources/read", { uri }])];
@@ -480,6 +480,38 @@ describe.each([
 			if (method === "resources/read") expect(WIDGETS.map((name) => PAGE_HTML[name])).toContain((mine.result.contents as { text: string }[])[0]?.text);
 		}
 		tried("widget pages", requests.length);
+	});
+
+	attempt("through the skills: both companies get the same ones, with nobody's data, and no address leads to more", async () => {
+		const ask = async (who: Connection, method: string, params: Record<string, unknown> = {}) => (await (await callMcp(who.token, 1, method, params)).json()) as { result?: Record<string, unknown>; error?: { code: number } };
+		const { result } = await ask(attacker.admin, "skills/list");
+		const skills = result?.skills as { uri: string; resources: { uri: string }[] }[];
+		expect(skills.map((skill) => skill.uri)).toEqual(SKILL_NAMES.map((name) => `skill://${name}/SKILL.md`));
+
+		const requests: [method: string, params: Record<string, unknown>][] = [
+			["skills/list", {}],
+			...skills.map(({ uri }): [string, Record<string, unknown>] => ["skills/get", { uri }]),
+			...skills.flatMap((skill) => skill.resources.map(({ uri }): [string, Record<string, unknown>] => ["resources/read", { uri }])),
+		];
+		for (const [method, params] of requests) {
+			const mine = await ask(attacker.admin, method, params);
+			expect(mine, `${method} ${text(params)}`).toEqual(await ask(victim.admin, method, params));
+			// Private, so that a company's own skill can never come out of a shared cache.
+			expect(mine.result, method).toMatchObject({ cacheScope: "private" });
+			for (const company of [attacker, victim]) expect(secretsIn(text(mine), company), method).toEqual([]);
+		}
+
+		const { orgId } = victim.admin;
+		const guesses = [`skill://${orgId}/SKILL.md`, `skill://${orgId}/monthly-sales-review/SKILL.md`, `skill://monthly-sales-review/${orgId}/SKILL.md`, `skill://monthly-sales-review/SKILL.md?company=${orgId}`, `skill://monthly-sales-review/SKILL.md#${orgId}`];
+		await each(guesses.flatMap((uri) => ["skills/get", "resources/read"].map((method) => ({ method, uri }))), async ({ method, uri }) => {
+			const body = await ask(attacker.admin, method, { uri });
+			expect(body.result, `${method} ${uri}`).toBeUndefined();
+			expect(body.error?.code, `${method} ${uri}`).toBe(-32_602);
+			expect(secretsIn(text(body).replaceAll(uri, "ADDRESS"), victim), `${method} ${uri}`).toEqual([]);
+		});
+		// The list takes no company either: an extra field changes nothing.
+		expect(await ask(attacker.admin, "skills/list", { orgId, companyId: orgId })).toEqual(await ask(attacker.admin, "skills/list"));
+		tried("skills", requests.length + 2 * guesses.length + 1);
 	});
 
 	attempt("through guessed resource addresses and prompts: none works, and a real name gets the same answer as a made-up one", async () => {
@@ -618,6 +650,9 @@ describe.each([
 				["resources/list", {}],
 				// The page holds nothing, but someone who was removed gets nothing at all.
 				["resources/read", { uri: pageUri("orders-table") }],
+				["skills/list", {}],
+				["skills/get", { uri: "skill://monthly-sales-review/SKILL.md" }],
+				["resources/read", { uri: "skill://monthly-sales-review/SKILL.md" }],
 				["prompts/list", {}],
 			];
 			for (const [method, params] of requests) {

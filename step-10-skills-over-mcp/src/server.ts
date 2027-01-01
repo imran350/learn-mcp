@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { RequestScope } from "./auth/token.ts";
+import { registerSkills } from "./skills/register.ts";
 import { registerAddPolicyDocument } from "./tools/add-policy-document.ts";
 import { registerAnswerBusinessQuestion } from "./tools/answer-business-question.ts";
 import { registerCompareDesigns } from "./tools/compare-designs.ts";
@@ -83,6 +84,9 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 
 	// The pages that some of the tools above open in the chat.
 	registerWidgets(server);
+
+	// How to do a whole job with the tools above. An app loads one when a request fits it.
+	registerSkills(server, ctx);
 
 	return server;
 }

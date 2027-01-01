@@ -1,0 +1,177 @@
+/*
+ * The names on the right (--color-*, --font-*) are the MCP Apps standard's, and
+ * an app may send its own values for them. The value after each comma is ours,
+ * for an app that sends none. light-dark() follows the theme the app reports.
+ */
+:root {
+	color-scheme: light dark;
+	--text: var(--color-text-primary, light-dark(#1b1b1a, #f4f3ef));
+	--text-quiet: var(--color-text-secondary, light-dark(#565550, #bdbbb2));
+	--text-problem: var(--color-text-danger, light-dark(#a32d2d, #f09595));
+	--fill: var(--color-background-secondary, light-dark(#f2f1ec, #33332f));
+	--line: var(--color-border-tertiary, light-dark(#dddbd3, #4a4943));
+	--focus: var(--color-ring-info, light-dark(#3266ad, #80aadd));
+	--radius: var(--border-radius-md, 8px);
+}
+
+* {
+	box-sizing: border-box;
+}
+
+/* No background of our own: the app's shows through, in either theme. */
+body {
+	margin: 0;
+	background: transparent;
+	color: var(--text);
+	font-family: var(--font-sans, system-ui, sans-serif);
+	font-size: var(--font-text-sm-size, 14px);
+	line-height: var(--font-text-sm-line-height, 1.4);
+}
+
+p {
+	margin: 0;
+}
+
+:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.quiet {
+	color: var(--text-quiet);
+}
+
+/* No border: the app draws one around the whole page (prefersBorder in register.ts). */
+.notice {
+	padding: 4px;
+}
+
+.notice-title {
+	font-weight: var(--font-weight-semibold, 600);
+}
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+	/* Digits of one width, so the amounts line up. */
+	font-variant-numeric: tabular-nums;
+}
+
+caption {
+	padding: 4px 8px 12px;
+	font-weight: var(--font-weight-semibold, 600);
+	text-align: start;
+}
+
+th,
+td {
+	padding: 8px;
+	border-top: 1px solid var(--line);
+	text-align: start;
+	vertical-align: top;
+}
+
+/* The one column that gives way: a long name wraps instead of pushing the total off a phone's screen. */
+.name {
+	overflow-wrap: anywhere;
+}
+
+th {
+	font-weight: var(--font-weight-normal, 400);
+}
+
+thead th {
+	color: var(--text-quiet);
+}
+
+/* Numbers, dates and codes are read as one piece, so they stay on one line. */
+.whole {
+	white-space: nowrap;
+}
+
+.number {
+	text-align: end;
+	white-space: nowrap;
+}
+
+/* The second line of a cell on a phone, in place of the columns that don't fit. */
+.narrow {
+	display: none;
+	color: var(--text-quiet);
+}
+
+@media (max-width: 520px) {
+	.wide {
+		display: none;
+	}
+
+	.narrow {
+		display: block;
+	}
+}
+
+[role="alert"] {
+	padding: 12px 8px;
+	color: var(--text-problem);
+}
+
+.pager {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	padding: 12px 8px 0;
+	border-top: 1px solid var(--line);
+}
+
+.pager p {
+	flex: 1;
+	min-width: 88px;
+}
+
+button {
+	/* Large enough for a thumb. */
+	min-height: 44px;
+	padding: 0 16px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+button:hover {
+	background: var(--fill);
+}
+
+button[aria-disabled="true"] {
+	background: transparent;
+	color: var(--text-quiet);
+	cursor: default;
+	opacity: 0.6;
+}
+
+.loading {
+	display: grid;
+	gap: 12px;
+}
+
+.loading span {
+	height: 16px;
+	border-radius: 4px;
+	background: var(--fill);
+	animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+	50% {
+		opacity: 0.45;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.loading span {
+		animation: none;
+	}
+}

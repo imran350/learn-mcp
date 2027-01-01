@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Widget test page</title>
+		<style>
+			/* color-scheme is on the frame too: when the two differ, the browser paints a solid box behind the widget. */
+			body { margin: 0; padding: 20px; font: 14px/1.4 system-ui, sans-serif; color-scheme: light; background: #fff; color: #1b1b1a; }
+			body.dark { color-scheme: dark; background: #262624; color: #f4f3ef; }
+			form { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-bottom: 16px; }
+			#stage { width: 100%; max-width: 720px; }
+			#stage.phone { max-width: 320px; }
+			iframe { display: block; width: 100%; height: 0; border: 0; }
+			#log { max-width: 720px; margin-top: 20px; padding-top: 12px; border-top: 1px solid #8886; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+		</style>
+	</head>
+	<body>
+		<form id="controls">
+			<label>Widget <select name="widget"></select></label>
+			<label>State <select name="state"></select></label>
+			<label><input type="checkbox" name="dark" /> Dark</label>
+			<label><input type="checkbox" name="phone" /> Phone width</label>
+			<label><input type="checkbox" name="colours" /> App sends its own colours</label>
+		</form>
+		<div id="stage"></div>
+		<div id="log" aria-label="Messages from the widget"></div>
+		<script type="module" src="./main.ts"></script>
+	</body>
+</html>

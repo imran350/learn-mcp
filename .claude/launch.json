@@ -30,6 +30,18 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "step-09-generative-ui-mcp-apps", "run", "widgets:preview"],
       "port": 5174
+    },
+    {
+      "name": "step-10-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "step-10-skills-over-mcp", "run", "dev"],
+      "port": 5173
+    },
+    {
+      "name": "step-10-widgets",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "step-10-skills-over-mcp", "run", "widgets:preview"],
+      "port": 5174
     }
   ]
 }

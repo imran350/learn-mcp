@@ -1,0 +1,76 @@
+:root {
+	/* One series, so one colour. MCP Apps has no colour for data. Checked against
+	   Claude's and ChatGPT's light and dark backgrounds: at least 3 to 1. */
+	--data: light-dark(#257de0, #338ced);
+}
+
+.heading {
+	padding: 4px 8px 12px;
+}
+
+h1 {
+	margin: 0;
+	font: inherit;
+	font-weight: var(--font-weight-semibold, 600);
+}
+
+.readout {
+	padding: 0 8px 8px;
+}
+
+.readout strong {
+	font-weight: var(--font-weight-semibold, 600);
+}
+
+svg {
+	display: block;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	/* A finger still scrolls the chat up and down, and picks a month sideways. */
+	touch-action: pan-y;
+}
+
+svg text {
+	fill: var(--text-quiet);
+}
+
+svg .grid {
+	stroke: var(--line);
+}
+
+svg .column,
+.bar {
+	fill: var(--data);
+	background: var(--data);
+}
+
+svg .picked {
+	fill: var(--fill);
+}
+
+/* Thin, square where it starts and round where the value is. */
+.bar {
+	height: 8px;
+	margin-top: 6px;
+	border-start-end-radius: 4px;
+	border-end-end-radius: 4px;
+}
+
+/* High contrast mode takes backgrounds away, and with them the bars. */
+@media (forced-colors: active) {
+	.bar {
+		background: CanvasText;
+		forced-color-adjust: none;
+	}
+}
+
+summary {
+	/* Large enough for a thumb. */
+	min-height: 44px;
+	padding: 12px 8px;
+	cursor: pointer;
+}
+
+.note {
+	padding: 12px 8px 4px;
+}

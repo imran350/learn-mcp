@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import type { ToolContext } from "../tools/context.ts";
-import { type ServedSkill, SHARED_SKILLS, skillSource } from "./source.ts";
+import { type ServedSkill, skillsFor, skillSource } from "./source.ts";
 
 const ONE_MINUTE_MS = 60 * 1000;
 
@@ -14,10 +14,10 @@ const ONE_MINUTE_MS = 60 * 1000;
  * - which skills this caller may see, which is why this needs their context;
  * - how long an answer may be kept, and by whom. The SDK has one setting for all
  *   skills and all three methods. So it is "private", the user's own app and no
- *   shared cache, because a company's own skill would otherwise reach the next
+ *   shared cache, because a company's own playbook would otherwise reach the next
  *   company. A minute, so that an app which honours it asks again soon after a change.
  */
-export function registerSkills(server: McpServer, ctx: ToolContext, skills: readonly ServedSkill[] = SHARED_SKILLS): void {
+export function registerSkills(server: McpServer, ctx: ToolContext, skills: readonly ServedSkill[] = skillsFor(ctx)): void {
 	new SkillsExtension({
 		source: skillSource(ctx, skills),
 		cacheHint: { ttlMs: ONE_MINUTE_MS, cacheScope: "private" },

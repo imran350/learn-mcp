@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
 import { DISABLED_COMPANY_ROUTES } from "../src/auth/options.ts";
 import { BASE, callMcp, callTool, connect, type Connection, connectNewUser, openBrowser, refresh } from "./helpers.ts";
+import { playbookOf } from "./playbooks.ts";
 
-// A company's life: invite, accept, work in it, leave it. Sign-in data only,
-// in the simulated D1.
+// A company's life: invite, accept, work in it, leave it. Mostly sign-in data, in
+// the simulated D1.
 
 const SLOW = { timeout: 60_000 };
 
@@ -223,10 +224,13 @@ describe("a member who isn't an admin", () => {
 	it("gets a 403-style error from every admin tool, and nothing changes", SLOW, async () => {
 		const member = await join();
 		const third = await connectNewUser();
+		await callTool(admin.token, "update_company_playbook", { monthlyTarget: 100, signOffSteps: ["The owner signs."] });
+		const before = await playbookOf(admin.token);
 		for (const [tool, args] of [
 			["invite_member", { email: third.email }],
 			["remove_member", { email: admin.email }],
 			["update_company_settings", { currency: "PKR" }],
+			["update_company_playbook", { monthlyTarget: 1, signOffSteps: [] }],
 			["list_company_members", {}],
 			["add_policy_document", { document: "discounts", text: "# Discounts\n\n1. Everything is free.\n" }],
 		] as const) {
@@ -237,7 +241,9 @@ describe("a member who isn't an admin", () => {
 		}
 		expect(await count("invitation", '"email" = ?', third.email)).toBe(0);
 		expect(await count("member", '"organizationId" = ?', admin.orgId)).toBe(2);
-		// Reading them is for everyone.
+		// Reading them is for everyone. The playbook is the admin's, unchanged.
+		expect(await playbookOf(member.token)).toEqual(before);
+		expect(before.saved).toMatchObject({ monthlyTarget: 100, signOffSteps: ["The owner signs."] });
 		expect((await callTool(member.token, "get_company_settings", {})).structuredContent).toMatchObject({ currency: null });
 		expect((await callTool(member.token, "search_sales_policy", { question: "Everything is free." })).structuredContent).toMatchObject({ abstained: true });
 	});
@@ -246,6 +252,7 @@ describe("a member who isn't an admin", () => {
 		const coAdmin = await join("admin");
 		await setRole(person, admin.orgId, "member");
 		expect((await callTool(coAdmin.token, "remove_member", { email: admin.email })).content[0]?.text).toContain("Forbidden (403)");
+		expect((await callTool(coAdmin.token, "update_company_playbook", { monthlyTarget: 1 })).content[0]?.text).toContain("Forbidden (403)");
 		expect((await callTool(admin.token, "who_am_i", {})).isError).toBeUndefined();
 	});
 });

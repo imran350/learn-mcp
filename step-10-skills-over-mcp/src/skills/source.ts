@@ -2,7 +2,9 @@ import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { type SkillSource, skillEntry } from "@modelcontextprotocol/server/ext/skills";
 import { logSkillRequest, type SkillMethod, type SkillName } from "../call-log.ts";
 import { errorCode } from "../error-code.ts";
+import { readPlaybook } from "../playbook.ts";
 import type { ToolContext } from "../tools/context.ts";
+import { companyPlaybookSkill } from "./company-playbook.ts";
 import monthlySalesReview from "./monthly-sales-review/SKILL.md?raw";
 
 /** One skill, as this server keeps it. */
@@ -21,7 +23,19 @@ export interface ServedSkill {
  * version is in its SKILL.md, and test/unit/skills.test.ts refuses a changed text
  * with an old version.
  */
-export const SHARED_SKILLS: readonly ServedSkill[] = [{ name: "monthly-sales-review", files: async () => ({ "SKILL.md": monthlySalesReview }) }];
+const SHARED_SKILLS: readonly ServedSkill[] = [{ name: "monthly-sales-review", files: async () => ({ "SKILL.md": monthlySalesReview }) }];
+
+/**
+ * EVERY SKILL THIS CALLER MAY SEE: the shared ones, and their own company's
+ * playbook. The playbook has one address for everyone, and what is behind it
+ * comes from ctx, so there is no other company's playbook to ask for.
+ *
+ * It is offered even when the company has saved nothing: then it says so, and how
+ * to fill it in.
+ */
+export function skillsFor(ctx: Pick<ToolContext, "forTenant">): ServedSkill[] {
+	return [{ name: "company-playbook", files: async () => ({ "SKILL.md": companyPlaybookSkill(await readPlaybook(ctx)) }) }, ...SHARED_SKILLS];
+}
 
 /** The address of a skill's folder. Never with a company in it: that comes from the token. */
 const folderOf = ({ name }: ServedSkill) => `skill://${name}/`;

@@ -176,7 +176,7 @@ describe("the log line for a tool call", () => {
 				},
 			]);
 			// Nothing that was asked or answered: no names, no email, no token.
-			for (const secret of ["B-only", "Nobody Trading", "invited@", "nobody-here@", "PKR", "What do new customers", "a drill for", "opens at nine", b.email, b.token]) expect(raw, tool).not.toContain(secret);
+			for (const secret of ["B-only", "Nobody Trading", "invited@", "nobody-here@", "PKR", "What do new customers", "a drill for", "opens at nine", "owner signs", b.email, b.token]) expect(raw, tool).not.toContain(secret);
 			if (tool === "list_orders") expect(reply).toContain("B-only");
 		}
 	});

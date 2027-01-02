@@ -16,6 +16,9 @@ export const B = "B-only";
 /** The ID of the policy document that only the company with this marker has. */
 export const returnsOf = (marker: string): string => `${marker.toLowerCase()}-returns`;
 
+/** The one product term in the playbook of the company with this marker. */
+export const termOf = (marker: string): string => `${marker} Drill: sold without its case.`;
+
 /** Runs queries as a shared-tier company. forTenant() has no default route, so tests must name one too. */
 export const forShared = <T>(ctx: { orgId: string }, run: (db: TenantDb) => Promise<T>, options?: TenantOptions): Promise<T> =>
 	partOfTest(() => forTenant({ orgId: ctx.orgId, tier: "shared", binding: null }, run, options));
@@ -49,7 +52,7 @@ export async function embedProducts(client: SqlClient, orgId: string): Promise<v
 
 /**
  * Company B's data, every name marked: two orders, one of them squeezed into one
- * row of the sheet, and two policies. Every company has the ID "discounts", as
+ * row of the sheet, two policies and a playbook. Every company has the ID "discounts", as
  * they would in real life; only this company has the other one. The policies and
  * the product descriptions can be searched by meaning.
  */
@@ -80,6 +83,7 @@ export async function addMarkedCompany(client: Client, orgId: string, B: string)
 
 	await addPolicy(client, orgId, "discounts", [`1. ${B} gives new customers 5% off.`, `2. ${B} never adds two discounts together.`]);
 	await addPolicy(client, orgId, returnsOf(B), [`1. ${B} takes unopened goods back for 14 days.`]);
+	await client.query("INSERT INTO public.company_playbook (org_id, monthly_target, product_terms, sign_off_steps) VALUES ($1, 5000, $2, $3)", [orgId, [termOf(B)], [`${B} asks its owner about every discount.`]]);
 }
 
 /**

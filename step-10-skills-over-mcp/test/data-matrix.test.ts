@@ -4,9 +4,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEMO_ORG, setCompany } from "../db/company.ts";
 import { countRows, seedCompany } from "../db/seed.ts";
 import { toolRunner } from "../src/tools/errors.ts";
-import { addPolicy, asOwner, forShared, threeCompanies } from "./companies.ts";
+import { addPolicy, asOwner, B, forShared, termOf, threeCompanies } from "./companies.ts";
 import { callMcp, callTool, type Connection } from "./helpers.ts";
 import { partOfTest } from "./on-its-own.ts";
+import { playbookOf } from "./playbooks.ts";
 import { allReads, each, TOOL_NAMES } from "./tool-calls.ts";
 
 // THE DATA MATRIX (book lesson 19.12): every table and every tool, as every
@@ -50,6 +51,7 @@ beforeAll(async () => {
 		// migrations give this one none: no row means the shared tier.
 		await client.query("INSERT INTO public.tenants (org_id, tier) VALUES ($1, 'shared'), ($2, 'shared') ON CONFLICT DO NOTHING", [DEMO_ORG, a.orgId]);
 		await client.query("INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'PKR'), ($2, 'EUR')", [DEMO_ORG, a.orgId]);
+		await client.query("INSERT INTO public.company_playbook (org_id, product_terms) VALUES ($1, '{Demo terms}'), ($2, '{Terms of A}')", [DEMO_ORG, a.orgId]);
 		for (const orgId of [DEMO_ORG, a.orgId]) await addPolicy(client, orgId, "discounts", ["1. New customers get 15% off."]);
 		truth = new Map();
 		for (const table of tables) {
@@ -88,7 +90,7 @@ async function attempt(client: Client, sql: string, params: unknown[]): Promise<
 
 describe("data matrix: every table", () => {
 	it("knows them all: only the migration list has no company", SLOW, async () => {
-		expect(tables).toHaveLength(14);
+		expect(tables).toHaveLength(15);
 		const { rows } = await asOwner((client) =>
 			client.query(
 				`SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
@@ -147,7 +149,7 @@ describe("data matrix: every table", () => {
 	});
 
 	it("holds for the Worker's own role too", SLOW, async () => {
-		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "public.company_settings", "public.policy_documents", "public.policy_passages", "staging.flat_sales"];
+		const readable = ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.tenants", "public.company_settings", "public.company_playbook", "public.policy_documents", "public.policy_passages", "staging.flat_sales"];
 		await each([a, b, c], ({ orgId }) =>
 			forShared({ orgId }, async (db) => {
 				for (const table of readable) {
@@ -207,6 +209,7 @@ describe("data matrix: every tool", () => {
 				   UNION ALL SELECT org_id, name FROM public.categories
 				   UNION ALL SELECT org_id, unnest(ARRAY[name, description]) FROM public.products
 				   UNION ALL SELECT org_id, content FROM public.policy_passages
+				   UNION ALL SELECT org_id, unnest(product_terms || sign_off_steps) FROM public.company_playbook
 				   UNION ALL SELECT org_id, order_no FROM public.orders) AS words WHERE word IS NOT NULL`,
 			),
 		);
@@ -275,6 +278,16 @@ describe("data matrix: every tool", () => {
 			if (Array.isArray(got.rows) && tool !== "compare_designs" && args.question !== "price_changes") check("rows found", got.rows.length > 0, own.orders > 0);
 		}
 		expect(problems).toEqual([]);
+	});
+
+	it("gives each company its own playbook as a skill, and nobody else's", SLOW, async () => {
+		const people = { a, b, c };
+		const own = { a: ["Terms of A"], b: [termOf(B)], c: [] };
+		for (const who of ["a", "b", "c"] as const) {
+			const { text, saved } = await playbookOf(people[who].token);
+			expect(saved.productTerms, who).toEqual(own[who]);
+			expect(foreign[who].filter((word) => text.includes(JSON.stringify(word).slice(1, -1))), who).toEqual([]);
+		}
 	});
 
 	it("answers the same for another company's name as for one that doesn't exist", SLOW, async () => {

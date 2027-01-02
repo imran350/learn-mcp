@@ -49,12 +49,13 @@ export const VALID: Record<ToolName, Record<string, unknown>> = {
 	open_order_form: {},
 	remove_member: { email: "nobody-here@example.test" },
 	search_sales_policy: { question: "What do new customers get off?" },
+	update_company_playbook: { signOffSteps: ["The owner signs every order."] },
 	update_company_settings: { currency: "PKR" },
 	who_am_i: {},
 };
 
 /** The tools that change something. READS leaves them out. */
-export const WRITES = ["add_policy_document", "create_order", "invite_member", "remove_member", "update_company_settings"];
+export const WRITES = ["add_policy_document", "create_order", "invite_member", "remove_member", "update_company_playbook", "update_company_settings"];
 
 export const TOOL_NAMES = [...new Set(READS.map((call) => call.tool)), ...WRITES].sort();
 

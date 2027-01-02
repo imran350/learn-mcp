@@ -18,6 +18,7 @@ import { registerListOrders } from "./tools/list-orders.ts";
 import { registerOpenOrderForm } from "./tools/open-order-form.ts";
 import { registerRemoveMember } from "./tools/remove-member.ts";
 import { registerSearchSalesPolicy } from "./tools/search-sales-policy.ts";
+import { registerUpdateCompanyPlaybook } from "./tools/update-company-playbook.ts";
 import { registerUpdateCompanySettings } from "./tools/update-company-settings.ts";
 import { registerWhoAmI } from "./tools/who-am-i.ts";
 import { registerWidgets } from "./widgets/register.ts";
@@ -65,6 +66,7 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	registerInviteMember(server, ctx, run);
 	registerRemoveMember(server, ctx, run);
 	registerUpdateCompanySettings(server, ctx, run);
+	registerUpdateCompanyPlaybook(server, ctx, run);
 
 	// Sales data in Neon. All fixed SQL, all for ctx.orgId. Every tool here
 	// only reads, except create_order.
@@ -79,13 +81,14 @@ export function createServer({ ctx: tenant, ran }: RequestScope): McpServer {
 	// Search by meaning, in the same database and under the same policies.
 	registerSearchSalesPolicy(server, ctx, run);
 	registerFindProducts(server, ctx, run);
-	// Admin-only, like the four above.
+	// Admin-only, like the five above.
 	registerAddPolicyDocument(server, ctx, run);
 
 	// The pages that some of the tools above open in the chat.
 	registerWidgets(server);
 
-	// How to do a whole job with the tools above. An app loads one when a request fits it.
+	// How to do a whole job with the tools above, and what this caller's own company
+	// has decided about it. An app loads one when a request fits it.
 	registerSkills(server, ctx);
 
 	return server;

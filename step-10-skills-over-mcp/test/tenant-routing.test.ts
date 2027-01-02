@@ -7,6 +7,7 @@ import { migrateAll } from "../db/migrate-all.ts";
 import { type FindCompany, findCompanyWith } from "../db/real-company.ts";
 import { type CompanyToEmbed, embedCompanies, type EmbeddedCompany } from "../db/embed-company.ts";
 import { COMPANY_TABLES, findLeftovers, removeLeftovers, totalRows } from "../db/remove-unknown.ts";
+import { SAMPLE_PLAYBOOKS } from "../db/sample-playbooks.ts";
 import { seedCompany } from "../db/seed.ts";
 import { chooseEmbedder } from "../src/search/embeddings.ts";
 import { changeRoute, companyRoute, type InDatabase, loadSampleData } from "../db/tenant-route.ts";
@@ -14,10 +15,12 @@ import { TOOL_NAMES, type ToolName } from "../src/call-log.ts";
 import { forTenant } from "../src/db/client.ts";
 import { bindingFor, parseRoute, type TenantRoute } from "../src/tenant/route.ts";
 import { toolContext } from "../src/tools/context.ts";
-import { addMarkedCompany, addPolicy, asOwner, forShared } from "./companies.ts";
+import { addMarkedCompany, addPolicy, asOwner, forShared, termOf } from "./companies.ts";
 import { callingDirectly, callMcp, callTool, type Connection, connectNewUser, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
 import { logOf } from "./logs.ts";
 import { undoBeforeNextTest } from "./on-its-own.ts";
+import { askMcp, playbookOf } from "./playbooks.ts";
+import { PLAYBOOK, REVIEW } from "./skill-files.ts";
 import { allReads, VALID } from "./tool-calls.ts";
 
 // THE ROUTER: does each company's call reach that company's database, and no other?
@@ -195,6 +198,44 @@ describe("each company's settings", () => {
 	});
 });
 
+describe("each company's playbook", () => {
+	it("comes from its own database only, and a change is saved there", SLOW, async () => {
+		for (const { who, own, opened } of [
+			// Three requests, each with its tier lookup in the shared database.
+			{ who: small, own: "small-own", opened: { shared: 6, enterprise: 0 } },
+			{ who: retailer, own: "retailer-own", opened: { shared: 3, enterprise: 3 } },
+		]) {
+			const before = await counting(() => playbookOf(who.token));
+			expect(before.opened, own).toEqual(opened);
+			expect(before.result.saved.productTerms, own).toEqual([termOf(own)]);
+			expect(before.result.text, own).not.toContain("DECOY");
+
+			const changed = await callTool(who.token, "update_company_playbook", { yearlyTarget: 60_000 });
+			expect(changed.structuredContent, own).toMatchObject({ yearlyTarget: 60_000, productTerms: [termOf(own)] });
+			expect((await playbookOf(who.token)).saved.yearlyTarget, own).toBe(60_000);
+		}
+		const targets = (database: "shared" | "enterprise") =>
+			asOwner(async (client) => Object.fromEntries((await client.query("SELECT org_id, yearly_target::float8 AS target FROM public.company_playbook WHERE org_id = ANY ($1)", [[small.orgId, retailer.orgId]])).rows.map((r) => [r.org_id, r.target])), database);
+		expect(await targets("shared")).toEqual({ [small.orgId]: 60_000, [retailer.orgId]: null });
+		expect(await targets("enterprise")).toEqual({ [small.orgId]: null, [retailer.orgId]: 60_000 });
+	});
+
+	it("can't be read while that database is down, and nothing says why inside. The shared skill still opens", SLOW, async () => {
+		const ask = (method: string, uri?: string) => counting(() => askMcp(retailer.token, method, uri ? { uri } : {}), { enterprise: DOWN });
+		const replies: unknown[] = [];
+		const { raw } = await logOf(async () => {
+			for (const [method, uri] of [["skills/list"], ["skills/get", PLAYBOOK], ["resources/read", PLAYBOOK]] as [string, string?][]) {
+				const { result, opened } = await ask(method, uri);
+				expect(result.error, method).toEqual({ code: -32_603, message: expect.stringContaining("could not load its skills") });
+				expect(opened, method).toEqual({ shared: 1, enterprise: 1 });
+				replies.push(result);
+			}
+			expect((await ask("resources/read", REVIEW)).result.error).toBeUndefined();
+		});
+		expect(JSON.stringify(replies) + raw).not.toMatch(/DECOY|hunter2|ep-secret/);
+	});
+});
+
 describe("when the server can't tell which database to use, it refuses", () => {
 	/** Every tool, and listing them, must get a 503 that says nothing about why inside. */
 	async function refusesEverything(who: Connection, code: string, cause: string | undefined, urls: Parameters<typeof counting>[1]): Promise<void> {
@@ -339,7 +380,7 @@ describe("every tenant database", () => {
 		const [shared, enterprise] = await Promise.all([facts("shared"), facts("enterprise")]);
 		expect(shared.migrations).toHaveLength(MIGRATIONS.length);
 		expect(shared.extensions.map((e) => e.extname)).toContain("vector");
-		expect(shared.policies).toHaveLength(14);
+		expect(shared.policies).toHaveLength(15);
 		expect(enterprise).toEqual(shared);
 	});
 
@@ -423,9 +464,11 @@ describe("changing a tier, as the operator script does", () => {
 			// Saved settings count too: they would stay behind.
 			await enterprise.query("INSERT INTO public.company_settings (org_id, currency) VALUES ('org-set', 'PKR')");
 			await expect(changeRoute(inDatabase, anyCompany, "org-set", ENTERPRISE)).rejects.toThrow(/settings\) in the HYPERDRIVE_ENTERPRISE database/);
+			await enterprise.query("INSERT INTO public.company_playbook (org_id, monthly_target) VALUES ('org-plan', 5)");
+			await expect(changeRoute(inDatabase, anyCompany, "org-plan", ENTERPRISE)).rejects.toThrow(/a playbook or settings\) in the HYPERDRIVE_ENTERPRISE database/);
 			// And so do its policies: they are the company's own words.
 			await addPolicy(shared, "org-rules", "discounts", ["1. No discounts."]);
-			await expect(changeRoute(inDatabase, anyCompany, "org-rules", ENTERPRISE)).rejects.toThrow(/policies or settings\) in the HYPERDRIVE database/);
+			await expect(changeRoute(inDatabase, anyCompany, "org-rules", ENTERPRISE)).rejects.toThrow(/policies, a playbook or settings\) in the HYPERDRIVE database/);
 			expect(await companyRoute(shared, "org-here")).toEqual(SHARED);
 			expect(await companyRoute(shared, "org-there")).toEqual(SHARED);
 		});
@@ -459,7 +502,8 @@ describe("npm run embed", () => {
 		const a = await connectNewUser();
 		const b = await connectNewUser();
 		await changeRoute(inDatabase, find, b.orgId, ENTERPRISE);
-		for (const { orgId } of [a, b]) await loadSampleData(inDatabase, find, orgId);
+		await loadSampleData(inDatabase, find, a.orgId, "company-a");
+		await loadSampleData(inDatabase, find, b.orgId, "company-b");
 		return [{ orgId: a.orgId, policies: [discounts(15), returns] }, { orgId: b.orgId, policies: [discounts(10)] }];
 	}
 
@@ -551,13 +595,13 @@ describe("an ID that no company has, in the operator scripts", () => {
 	it("is refused by tenant:set-tier and db:seed before Neon is opened", SLOW, async () => {
 		const inDatabase = vi.fn();
 		await expect(changeRoute(inDatabase, find, PLACEHOLDER, ENTERPRISE)).rejects.toThrow(`No company has the ID "${PLACEHOLDER}"`);
-		await expect(loadSampleData(inDatabase, find, PLACEHOLDER)).rejects.toThrow(`No company has the ID "${PLACEHOLDER}"`);
+		await expect(loadSampleData(inDatabase, find, PLACEHOLDER, "company-b")).rejects.toThrow(`No company has the ID "${PLACEHOLDER}"`);
 		// Not being able to look is not the same as finding nothing, and stops everything too.
 		const broken: FindCompany = async () => {
 			throw new Error("not signed in");
 		};
 		await expect(changeRoute(inDatabase, broken, small.orgId, ENTERPRISE)).rejects.toThrow("not signed in");
-		await expect(loadSampleData(inDatabase, broken, small.orgId)).rejects.toThrow("not signed in");
+		await expect(loadSampleData(inDatabase, broken, small.orgId, "company-a")).rejects.toThrow("not signed in");
 		await expect(removeLeftovers(inDatabase, broken, small.orgId, 1)).rejects.toThrow("not signed in");
 		expect(inDatabase).not.toHaveBeenCalled();
 	});
@@ -566,8 +610,28 @@ describe("an ID that no company has, in the operator scripts", () => {
 		const { orgId } = await connectNewUser();
 		await undone(async (inDatabase, { shared }) => {
 			expect(await changeRoute(inDatabase, find, orgId, ENTERPRISE)).toMatchObject({ name: (await find(orgId))?.name, changed: true });
-			expect(await loadSampleData(inDatabase, find, orgId)).toMatchObject({ binding: "HYPERDRIVE_ENTERPRISE", seeded: true, counts: { orders: 125 } });
+			expect(await loadSampleData(inDatabase, find, orgId, "company-b")).toMatchObject({ binding: "HYPERDRIVE_ENTERPRISE", seeded: true, counts: { orders: 125 }, playbookAdded: true });
 			expect((await shared.query("SELECT 1 FROM public.orders WHERE org_id = $1", [orgId])).rows).toEqual([]);
+		});
+	});
+
+	it("isn't needed for a playbook: each company gets another sample, once, and an admin's own is left alone", SLOW, async () => {
+		const [a, b] = [await connectNewUser(), await connectNewUser()];
+		await undone(async (inDatabase, { shared, enterprise }) => {
+			await changeRoute(inDatabase, find, b.orgId, ENTERPRISE);
+			const load = async ({ orgId }: Connection, name: "company-a" | "company-b") => (await loadSampleData(inDatabase, find, orgId, name)).playbookAdded;
+			const rows = async (client: Client) =>
+				(await client.query("SELECT org_id, monthly_target::float8 AS target, product_terms, sign_off_steps, updated_by FROM public.company_playbook WHERE org_id = ANY ($1)", [[a.orgId, b.orgId]])).rows;
+			const row = ({ orgId }: Connection, name: "company-a" | "company-b") => {
+				const { monthlyTarget, productTerms, signOffSteps } = SAMPLE_PLAYBOOKS[name];
+				return { org_id: orgId, target: monthlyTarget, product_terms: productTerms, sign_off_steps: signOffSteps, updated_by: null };
+			};
+			expect([await load(a, "company-a"), await load(b, "company-b")]).toEqual([true, true]);
+			expect([await rows(shared), await rows(enterprise)]).toEqual([[row(a, "company-a")], [row(b, "company-b")]]);
+
+			await shared.query("UPDATE public.company_playbook SET monthly_target = 1, updated_by = 'an-admin' WHERE org_id = $1", [a.orgId]);
+			expect(await load(a, "company-b")).toBe(false);
+			expect(await rows(shared)).toEqual([{ ...row(a, "company-a"), target: 1, updated_by: "an-admin" }]);
 		});
 	});
 
@@ -589,7 +653,7 @@ describe("an ID that no company has, in the operator scripts", () => {
 			};
 			// The mistake, as it was made.
 			await changeRoute(inDatabase, anyCompany, PLACEHOLDER, ENTERPRISE);
-			await loadSampleData(inDatabase, anyCompany, PLACEHOLDER);
+			await loadSampleData(inDatabase, anyCompany, PLACEHOLDER, "company-b");
 			// Added in step 08: the cleanup has to know about policies too.
 			await addPolicy(clients.enterprise, PLACEHOLDER, "discounts", ["1. No discounts.", "2. No exceptions."]);
 			const before = await others();
@@ -608,11 +672,12 @@ describe("an ID that no company has, in the operator scripts", () => {
 				there("public.products", 11),
 				there("public.categories", 4),
 				there("public.customers", 9),
+				there("public.company_playbook", 1),
 				there("staging.flat_sales", 245),
 				{ binding: "HYPERDRIVE", table: "public.tenants", rows: 1 },
 			]);
 			// A different number means that something changed since the preview.
-			await expect(removeLeftovers(inDatabase, find, PLACEHOLDER, 645)).rejects.toThrow("has 649 rows, not 645");
+			await expect(removeLeftovers(inDatabase, find, PLACEHOLDER, 645)).rejects.toThrow("has 650 rows, not 645");
 			expect(await findLeftovers(inDatabase, find, PLACEHOLDER)).toEqual(leftovers);
 
 			expect(await removeLeftovers(inDatabase, find, PLACEHOLDER, totalRows(leftovers))).toEqual(leftovers);

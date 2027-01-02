@@ -25,6 +25,7 @@ export const COMPANY_TABLES = [
 	"public.categories",
 	"public.customers",
 	"public.company_settings",
+	"public.company_playbook",
 	"staging.order_items_2nf",
 	"staging.orders_2nf",
 	"staging.products_2nf",

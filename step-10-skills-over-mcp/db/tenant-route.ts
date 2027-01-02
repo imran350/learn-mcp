@@ -2,6 +2,7 @@ import { bindingFor, type DatabaseBinding, parseRoute, ROUTE_SQL, SHARED_BINDING
 import { DEMO_ORG, setCompany } from "./company.ts";
 import type { SqlClient } from "./migrate.ts";
 import { type FindCompany, requireCompany } from "./real-company.ts";
+import { addSamplePlaybook, type SamplePlaybook } from "./sample-playbooks.ts";
 import { countRows, seedCompany } from "./seed.ts";
 
 /** A company's route, for the operator scripts. Call it inside a transaction on the shared database. */
@@ -45,16 +46,17 @@ export async function changeRoute(
 		for (const binding of [bindingFor(from), to]) {
 			const hasRows = await inDatabase(binding, async (client) => {
 				const counts = Object.values(await countRows(client, orgId));
-				// Asked here, not in countRows(): saved settings and policies mustn't stop db:seed.
+				// Asked here, not in countRows(): saved settings, playbooks and policies mustn't stop db:seed.
 				const others = await client.query(
 					`SELECT 1 FROM public.company_settings WHERE org_id = $1
+					 UNION ALL SELECT 1 FROM public.company_playbook WHERE org_id = $1
 					 UNION ALL SELECT 1 FROM public.policy_documents WHERE org_id = $1`,
 					[orgId],
 				);
 				return counts.some((n) => n > 0) || others.rows.length > 0;
 			});
 			if (hasRows) {
-				throw new Error(`${orgId} already has rows (sales data, policies or settings) in the ${binding} database. Changing a tier doesn't move data, so nothing was changed.`);
+				throw new Error(`${orgId} already has rows (sales data, policies, a playbook or settings) in the ${binding} database. Changing a tier doesn't move data, so nothing was changed.`);
 			}
 		}
 
@@ -68,20 +70,23 @@ export async function changeRoute(
 }
 
 /**
- * Copies the demo data into a company, in the database its route leads to.
- * Refuses an ID that no company has, before anything in Neon is opened.
+ * Copies the demo data into a company, in the database its route leads to, and
+ * gives it one of the sample playbooks if it has none of its own. Refuses an ID that no company has, before anything in Neon is opened.
  */
 export async function loadSampleData(
 	inDatabase: InDatabase,
 	find: FindCompany,
 	orgId: string,
-): Promise<{ name: string; binding: DatabaseBinding; seeded: boolean; counts: Record<string, number> }> {
+	playbook: SamplePlaybook,
+): Promise<{ name: string; binding: DatabaseBinding; seeded: boolean; counts: Record<string, number>; playbookAdded: boolean }> {
 	const { name } = await requireCompany(find, orgId);
 	const binding = bindingFor(await inDatabase(SHARED_BINDING, (shared) => companyRoute(shared, orgId)));
 	return inDatabase(binding, async (client) => ({
 		name,
 		binding,
 		seeded: await seedCompany(client, orgId),
+		// This also leaves the transaction set to the company, which the next line needs.
 		counts: await countRows(client, orgId),
+		playbookAdded: await addSamplePlaybook(client, orgId, playbook),
 	}));
 }

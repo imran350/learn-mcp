@@ -1,8 +1,9 @@
 import { env, withEnv } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { auth } from "../src/auth/index.ts";
-import { addPolicy, asOwner, forShared, threeCompanies } from "./companies.ts";
+import { addPolicy, asOwner, B, forShared, termOf, threeCompanies } from "./companies.ts";
 import { callingDirectly, callTool, connect, type Connection, EMPTY_CACHE, type ToolResult } from "./helpers.ts";
+import { playbookOf } from "./playbooks.ts";
 import { allReads } from "./tool-calls.ts";
 
 // THE QUERY CHECK: does each tool's own SQL keep to one company, without help?
@@ -60,6 +61,19 @@ describe("query check: every tool, with row-level security out of the way", () =
 		await asBypassingOwner(async () => {
 			expect((await callTool(b.token, "update_company_settings", { currency: "PKR" })).isError).toBeUndefined();
 			expect([await currency(a), await currency(b), await currency(c)]).toEqual(["EUR", "PKR", null]);
+		});
+	});
+
+	it("keeps update_company_playbook, and the skill made from it, to the caller's own row", SLOW, async () => {
+		const mine = ["Only A says this."];
+		await asBypassingOwner(async () => {
+			expect((await callTool(a.token, "update_company_playbook", { productTerms: mine })).structuredContent?.previous).toMatchObject({ productTerms: [] });
+			const terms = [];
+			for (const who of [a, b, c]) terms.push((await playbookOf(who.token)).saved.productTerms);
+			expect(terms).toEqual([mine, [termOf(B)], []]);
+			// Company B's own change doesn't start from, or touch, the row above.
+			expect((await callTool(b.token, "update_company_playbook", { monthlyTarget: 7 })).structuredContent).toMatchObject({ monthlyTarget: 7, productTerms: [termOf(B)] });
+			expect((await playbookOf(a.token)).saved).toMatchObject({ monthlyTarget: null, productTerms: mine });
 		});
 	});
 

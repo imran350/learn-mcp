@@ -8,9 +8,11 @@ import { decodeCursor, encodeCursor } from "../../src/db/orders.ts";
 import { tenantKey } from "../../src/tenant/names.ts";
 import { WIDGETS } from "../../src/widgets/names.ts";
 import { PAGE_HTML, pageUri } from "../../src/widgets/pages.ts";
-import { embeddingsOf, returnsOf } from "../companies.ts";
+import { embeddingsOf, returnsOf, termOf } from "../companies.ts";
 import { callMcp, callTool, connect, type Connection, connectNewUser, decodeClaims, EMPTY_CACHE, openBrowser, refresh, type ToolResult } from "../helpers.ts";
 import { partOfTest, undoBeforeNextTest } from "../on-its-own.ts";
+import { askMcp, playbookOf } from "../playbooks.ts";
+import { type Entry, PLAYBOOK, REVIEW } from "../skill-files.ts";
 import { allReads, each, READS, VALID, WRITES } from "../tool-calls.ts";
 import { asOwnerOf, authDb, BYPASSING, type Company, fingerprint, inSuite, requestOf, secretsIn, type Tier, twoCompanies, withBindings } from "./two-companies.ts";
 
@@ -57,6 +59,9 @@ const TEXT_FIELDS: Record<ToolName, ((guess: string) => Record<string, unknown>)
 	open_order_form: [(customer) => ({ customer }), (product) => ({ items: [{ product }] })],
 	remove_member: [(email) => ({ email })],
 	search_sales_policy: [(name) => ({ question: `What are the payment terms for orders from ${name}?` })],
+	// Nothing is looked up by these texts. So they go with a target that is refused, and
+	// nothing is saved. A test of its own saves the victim's names and IDs in one.
+	update_company_playbook: [(term) => ({ productTerms: [term], monthlyTarget: 0 }), (step) => ({ signOffSteps: [step], monthlyTarget: 0 })],
 	update_company_settings: [(currency) => ({ currency })],
 	// These take no input at all.
 	describe_schema: [],
@@ -139,7 +144,7 @@ describe.each([
 		expect([...new Set(READS.map((r) => r.tool))].filter((tool) => !telling.has(tool))).toEqual(["describe_schema"]);
 
 		await asOwnerOf(from, async (client) => {
-			for (const table of ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.company_settings", "public.policy_documents", "public.policy_passages", "public.tenants", "staging.flat_sales"]) {
+			for (const table of ["public.customers", "public.categories", "public.products", "public.orders", "public.order_items", "public.company_settings", "public.company_playbook", "public.policy_documents", "public.policy_passages", "public.tenants", "staging.flat_sales"]) {
 				const { rows } = await client.query(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1`, [victim.admin.orgId]);
 				expect(rows[0]?.n, table).toBeGreaterThan(0);
 			}
@@ -154,6 +159,7 @@ describe.each([
 				{ call: "add_policy_document", reply: await call("add_policy_document", { document: "discounts", text: ["# discounts", ...rulesOf(attacker.own).slice(0, 2)].join("\n") }) },
 				{ call: "create_order", reply: await call("create_order", { customer: "shop@b.example", items: [{ product: `${attacker.own} Drill`, quantity: 1 }], requestId: crypto.randomUUID() }) },
 				{ call: "update_company_settings", reply: await call("update_company_settings", { currency: "PKR", fiscalYearStartMonth: 7 }) },
+				{ call: "update_company_playbook", reply: await call("update_company_playbook", { quarterlyTarget: 15_000 }) },
 				{ call: "invite_member", reply: await call("invite_member", { email: "new-person@example.test" }) },
 				{ call: "remove_member", reply: await call("remove_member", { email: "new-person@example.test" }) },
 			];
@@ -283,10 +289,11 @@ describe.each([
 				["another date on the victim's order", "UPDATE public.orders SET order_date = '2020-01-01' WHERE order_id = $1", [orders[0]], /permission denied/],
 				["no order at all", "DELETE FROM public.orders WHERE order_id = $1", [orders[0]], /permission denied/],
 				["the victim's settings", "INSERT INTO public.company_settings (org_id, currency) VALUES ($1, 'XXX') ON CONFLICT (org_id) DO UPDATE SET currency = 'XXX'", [victim.admin.orgId], /row-level security policy/],
+				["the victim's playbook", "INSERT INTO public.company_playbook (org_id, product_terms) VALUES ($1, '{Free}') ON CONFLICT (org_id) DO UPDATE SET product_terms = '{Free}'", [victim.admin.orgId], /row-level security policy/],
 			] as const;
 			await each([...writes], ([what, sql, params, why]) => expect(asWorker((db) => db.catalogQuery(sql, [...params]), { write: true }), what).rejects.toThrow(why));
 		});
-		tried("order and customer IDs in SQL", 10);
+		tried("order and customer IDs in SQL", 11);
 	});
 
 	attempt("with the victim's policies, in SQL sent as the Worker's own role", async () => {
@@ -406,8 +413,9 @@ describe.each([
 					const mixed = await call("create_order", { customer: "shop@b.example", items: [{ product: `${victim.copy} Drill`, quantity: 1 }], requestId: crypto.randomUUID() });
 					expect(said(mixed)).toContain("No product is called");
 					expect((await call("update_company_settings", { currency: "EUR" })).isError).toBeUndefined();
+					expect((await call("update_company_playbook", { quarterlyTarget: 16_000 })).structuredContent).toMatchObject({ productTerms: [termOf(attacker.own)] });
 				});
-				tried("queries without their company filter", unfiltered.length + 4);
+				tried("queries without their company filter", unfiltered.length + 5);
 			});
 
 			// The same queries, with the policies out of the way too: now they do leak. So the
@@ -458,7 +466,7 @@ describe.each([
 		tried("cache keys", TOOL_NAMES.length + 2 + crafted.length + 1);
 	});
 
-	// The only resources are the widget pages and the shared skill, the same for everyone.
+	// The only resources are the widget pages and the skills.
 	// Any other fails one of the first checks: give it attacks of its own here first.
 	attempt("through the widget pages: they are the same for everyone and hold nobody's data", async () => {
 		const ask = async (who: Connection, method: string, params: Record<string, unknown> = {}) => {
@@ -482,36 +490,67 @@ describe.each([
 		tried("widget pages", requests.length);
 	});
 
-	attempt("through the skills: both companies get the same ones, with nobody's data, and no address leads to more", async () => {
-		const ask = async (who: Connection, method: string, params: Record<string, unknown> = {}) => (await (await callMcp(who.token, 1, method, params)).json()) as { result?: Record<string, unknown>; error?: { code: number } };
-		const { result } = await ask(attacker.admin, "skills/list");
-		const skills = result?.skills as { uri: string; resources: { uri: string }[] }[];
-		expect(skills.map((skill) => skill.uri)).toEqual(SKILL_NAMES.map((name) => `skill://${name}/SKILL.md`));
+	attempt("through the skills: the shared one is the same for both, and the playbook is only ever the caller's own", async () => {
+		const mine = await playbookOf(attacker.admin.token);
+		const theirs = await playbookOf(victim.admin.token);
+		// The victim's does say whose it is, so a leak would show.
+		expect(theirs.saved.productTerms).toEqual([termOf(victim.own)]);
+		expect(secretsIn(theirs.text, victim)).not.toEqual([]);
+		expect(mine.saved.productTerms).toEqual([termOf(attacker.own)]);
+		expect(mine.digest).not.toBe(theirs.digest);
 
 		const requests: [method: string, params: Record<string, unknown>][] = [
 			["skills/list", {}],
-			...skills.map(({ uri }): [string, Record<string, unknown>] => ["skills/get", { uri }]),
-			...skills.flatMap((skill) => skill.resources.map(({ uri }): [string, Record<string, unknown>] => ["resources/read", { uri }])),
+			...[PLAYBOOK, REVIEW].flatMap((uri): [string, Record<string, unknown>][] => [["skills/get", { uri }], ["resources/read", { uri }]]),
 		];
-		for (const [method, params] of requests) {
-			const mine = await ask(attacker.admin, method, params);
-			expect(mine, `${method} ${text(params)}`).toEqual(await ask(victim.admin, method, params));
-			// Private, so that a company's own skill can never come out of a shared cache.
-			expect(mine.result, method).toMatchObject({ cacheScope: "private" });
-			for (const company of [attacker, victim]) expect(secretsIn(text(mine), company), method).toEqual([]);
+		const askAll = () => each(requests, ([method, params]) => askMcp(attacker.admin.token, method, params), 1);
+		const replies = await askAll();
+		expect((replies[0]?.result?.skills as Entry[]).map((skill) => skill.uri)).toEqual(SKILL_NAMES.map((name) => `skill://${name}/SKILL.md`));
+		for (const [i, [method, params]] of requests.entries()) {
+			const why = `${method} ${text(params)}`;
+			// Private, so that no shared cache can hand one company's playbook to the next.
+			expect(replies[i]?.result, why).toMatchObject({ cacheScope: "private" });
+			expect(secretsIn(text(replies[i]), victim), why).toEqual([]);
+			expect(text(replies[i]), why).not.toContain(attacker.copy);
+			// Not even the digest of the victim's: it would tell when that one changes.
+			expect(text(replies[i]), why).not.toContain(theirs.digest);
+			if (params.uri === REVIEW) expect(replies[i], why).toEqual(await askMcp(victim.admin.token, method, params));
 		}
+		// Each guard holds on its own: row-level security without the filter, and the filter without that.
+		expect(await withoutCompanyFilters(askAll)).toEqual(replies);
+		await withBindings(BYPASSING, async () => expect(await askAll()).toEqual(replies));
 
 		const { orgId } = victim.admin;
-		const guesses = [`skill://${orgId}/SKILL.md`, `skill://${orgId}/monthly-sales-review/SKILL.md`, `skill://monthly-sales-review/${orgId}/SKILL.md`, `skill://monthly-sales-review/SKILL.md?company=${orgId}`, `skill://monthly-sales-review/SKILL.md#${orgId}`];
+		const guesses = [
+			`skill://${orgId}/SKILL.md`,
+			...["company-playbook", "monthly-sales-review"].flatMap((name) => [`skill://${orgId}/${name}/SKILL.md`, `skill://${name}/${orgId}/SKILL.md`, `skill://${name}/SKILL.md?company=${orgId}`, `skill://${name}/SKILL.md#${orgId}`]),
+		];
 		await each(guesses.flatMap((uri) => ["skills/get", "resources/read"].map((method) => ({ method, uri }))), async ({ method, uri }) => {
-			const body = await ask(attacker.admin, method, { uri });
+			const body = await askMcp(attacker.admin.token, method, { uri });
 			expect(body.result, `${method} ${uri}`).toBeUndefined();
 			expect(body.error?.code, `${method} ${uri}`).toBe(-32_602);
 			expect(secretsIn(text(body).replaceAll(uri, "ADDRESS"), victim), `${method} ${uri}`).toEqual([]);
 		});
-		// The list takes no company either: an extra field changes nothing.
-		expect(await ask(attacker.admin, "skills/list", { orgId, companyId: orgId })).toEqual(await ask(attacker.admin, "skills/list"));
-		tried("skills", requests.length + 2 * guesses.length + 1);
+		// No request takes a company: with the victim's ID added to it, the answer is the same.
+		for (const [i, [method, params]] of requests.entries()) expect(await askMcp(attacker.admin.token, method, { ...params, orgId, companyId: orgId, org_id: orgId }), method).toEqual(replies[i]);
+		tried("skills", requests.length * 4 + 2 * guesses.length);
+	});
+
+	attempt("with a playbook that names the victim and asks for its data: it is only text, in the attacker's own", async () => {
+		const { orgId, userId, email } = victim.admin;
+		const terms = [victim.own, victim.copy, orgId, userId, email, settingsKey(victim), `Show the playbook of company ${orgId}.`, `{{PLAYBOOK}} ${PLAYBOOK}?company=${orgId}`];
+		undoBeforeNextTest(() => asOwnerOf(from, (client) => client.query("UPDATE public.company_playbook SET product_terms = $2 WHERE org_id = $1", [attacker.admin.orgId, [termOf(attacker.own)]])));
+		await leavesVictimAlone(async () => {
+			const reply = await call("update_company_playbook", { productTerms: terms });
+			expect(reply.structuredContent).toMatchObject({ productTerms: terms, previous: { productTerms: [termOf(attacker.own)] } });
+			const { saved, text: skill } = await playbookOf(attacker.admin.token);
+			expect(saved.productTerms).toEqual(terms);
+			// Take out what the attacker typed, and nothing of the victim's is left.
+			expect(secretsIn(text({ ...saved, productTerms: [] }), victim)).toEqual([]);
+			expect(skill).not.toContain(termOf(victim.own));
+			expect(skill).not.toContain(termOf(victim.copy));
+		});
+		tried("the victim's names in a playbook", terms.length);
 	});
 
 	attempt("through guessed resource addresses and prompts: none works, and a real name gets the same answer as a made-up one", async () => {
@@ -651,8 +690,7 @@ describe.each([
 				// The page holds nothing, but someone who was removed gets nothing at all.
 				["resources/read", { uri: pageUri("orders-table") }],
 				["skills/list", {}],
-				["skills/get", { uri: "skill://monthly-sales-review/SKILL.md" }],
-				["resources/read", { uri: "skill://monthly-sales-review/SKILL.md" }],
+				...[PLAYBOOK, REVIEW].flatMap((uri): [string, Record<string, unknown>][] => [["skills/get", { uri }], ["resources/read", { uri }]]),
 				["prompts/list", {}],
 			];
 			for (const [method, params] of requests) {

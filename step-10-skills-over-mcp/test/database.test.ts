@@ -141,6 +141,7 @@ describe("the connector role's rights", () => {
 		);
 		expect(rows).toEqual([
 			{ name: "public.categories", rights: "SELECT" },
+			{ name: "public.company_playbook", rights: "INSERT SELECT UPDATE" },
 			{ name: "public.company_settings", rights: "INSERT SELECT UPDATE" },
 			{ name: "public.customers", rights: "SELECT" },
 			{ name: "public.order_items", rights: "INSERT SELECT" },
@@ -167,6 +168,7 @@ describe("the connector role's rights", () => {
 		["change its company's tier", "UPDATE public.tenants SET tier = 'shared', binding = NULL"],
 		["remove its company's tier", "DELETE FROM public.tenants"],
 		["remove its company's settings", "DELETE FROM public.company_settings"],
+		["remove its company's playbook", "DELETE FROM public.company_playbook"],
 		["change a rule's words", "UPDATE public.policy_passages SET content = 'Everything is free.'"],
 		["change a rule's embedding", "UPDATE public.policy_passages SET embedding = embedding"],
 		["remove one rule from a document", "DELETE FROM public.policy_passages"],
@@ -174,6 +176,18 @@ describe("the connector role's rights", () => {
 		["change what a product is for", "UPDATE public.products SET description = 'Other'"],
 	])("can't %s", SLOW, async (_what, sql) => {
 		await expect(forShared({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/permission denied|must be owner/);
+	});
+
+	// The tool refuses these first, with exact limits. This is the table itself.
+	it.each([
+		["21 product terms", "product_terms", "array_fill('x'::text, ARRAY[21])"],
+		["11 sign-off steps", "sign_off_steps", "array_fill('x'::text, ARRAY[11])"],
+		["a page of text", "product_terms", "ARRAY[repeat('x', 4001)]"],
+		["an empty place in a list", "sign_off_steps", "ARRAY['x', NULL]"],
+		["a target of zero", "monthly_target", "0"],
+	])("can't save a playbook with %s", SLOW, async (_what, column, value) => {
+		const sql = `INSERT INTO public.company_playbook (org_id, ${column}) VALUES ('org-a', ${value})`;
+		await expect(forShared({ orgId: "org-a" }, (db) => db.catalogQuery(sql), { write: true })).rejects.toThrow(/violates check constraint/);
 	});
 
 	it("replaces stockroom_reader, which can no longer log in or read", SLOW, async () => {

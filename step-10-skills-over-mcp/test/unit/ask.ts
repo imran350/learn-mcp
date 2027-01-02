@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
-import { toolContext } from "../../src/tools/context.ts";
+import { toolContext, type ToolContext } from "../../src/tools/context.ts";
 import { parseTenantContext } from "../../src/tenant/context.ts";
 
 // Asks a real server over MCP. Only the sign-in is left out, so this is for
@@ -8,6 +8,12 @@ import { parseTenantContext } from "../../src/tenant/context.ts";
 
 export const tenant = parseTenantContext({ orgId: "org-unit", userId: "user-unit", role: "member", tier: "shared", binding: null, clientId: "unit", requestId: "unit-1" });
 export const toolCtx = toolContext(tenant);
+
+/** The same caller, with a database that holds this one row, or none, whatever is asked. */
+export const withRow = (row?: Record<string, unknown>): ToolContext => ({
+	...toolCtx,
+	forTenant: (run) => run({ orgId: toolCtx.orgId, catalogQuery: async () => [], companyQuery: async <Row>() => (row ? [row as Row] : []) }),
+});
 
 export type Reply = { result?: Record<string, unknown>; error?: { code: number; message: string } };
 export type Ask = (method: string, params?: Record<string, unknown>) => Promise<Reply>;

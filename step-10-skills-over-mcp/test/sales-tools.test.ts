@@ -227,6 +227,7 @@ describe("describe_schema and the tool list", () => {
 			create_order: { destructiveHint: false },
 			invite_member: { destructiveHint: false },
 			remove_member: { destructiveHint: true },
+			update_company_playbook: { destructiveHint: true },
 			update_company_settings: { destructiveHint: true },
 		};
 		const reads = ["answer_business_question", "compare_designs", "describe_schema", "find_products", "get_company_settings", "get_sales_summary", "list_company_members", "list_my_companies", "list_orders", "open_order_form", "search_sales_policy", "who_am_i"];
@@ -246,6 +247,7 @@ describe("describe_schema and the tool list", () => {
 		expect(inputs("find_products")).toEqual(["need"]);
 		expect(inputs("add_policy_document")).toEqual(["document", "text"]);
 		expect(inputs("update_company_settings")).toEqual(["currency", "fiscalYearStartMonth", "monthlySalesThreshold"]);
+		expect(inputs("update_company_playbook")).toEqual(["monthlyTarget", "productTerms", "quarterlyTarget", "signOffSteps", "yearlyTarget"]);
 		expect(inputs("invite_member")).toEqual(["email", "role"]);
 		expect(inputs("remove_member")).toEqual(["email"]);
 	});

@@ -31,6 +31,7 @@ export const TOOL_NAMES = [
 	"open_order_form",
 	"remove_member",
 	"search_sales_policy",
+	"update_company_playbook",
 	"update_company_settings",
 	"who_am_i",
 ] as const;
@@ -39,7 +40,7 @@ export type ToolName = (typeof TOOL_NAMES)[number];
 export type AskedTool = ToolName | "unknown";
 
 /** Every skill, for the same reason. */
-export const SKILL_NAMES = ["monthly-sales-review"] as const;
+export const SKILL_NAMES = ["company-playbook", "monthly-sales-review"] as const;
 export type SkillName = (typeof SKILL_NAMES)[number];
 
 /** The three ways to ask for one. resources/read counts here only for a skill's file. */
